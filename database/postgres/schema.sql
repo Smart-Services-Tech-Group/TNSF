@@ -340,3 +340,17 @@ ALTER TABLE article_keywords ADD CONSTRAINT article_keywords_length_check
 ALTER TABLE article_references DROP CONSTRAINT IF EXISTS article_references_length_check;
 ALTER TABLE article_references ADD CONSTRAINT article_references_length_check
   CHECK (char_length(reference_text) <= 1000);
+
+-- Preserve MongoDB subdocument ObjectIds when importing embedded arrays.
+ALTER TABLE article_authors ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS article_authors_legacy_id_uq ON article_authors(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+ALTER TABLE post_comments ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS post_comments_legacy_id_uq ON post_comments(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+ALTER TABLE post_reports ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS post_reports_legacy_id_uq ON post_reports(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+ALTER TABLE video_comments ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS video_comments_legacy_id_uq ON video_comments(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+ALTER TABLE video_reports ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS video_reports_legacy_id_uq ON video_reports(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+ALTER TABLE session_registrations ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
+CREATE UNIQUE INDEX IF NOT EXISTS session_registrations_legacy_id_uq ON session_registrations(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
