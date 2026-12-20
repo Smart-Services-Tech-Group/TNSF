@@ -3,12 +3,8 @@ import { config } from './config.js';
 
 const { Pool } = pg;
 
-if (!config.databaseUrl) {
-  throw new Error('DATABASE_URL is required. Configure PostgreSQL before starting database-backed services.');
-}
-
 export const pool = new Pool({
-  connectionString: config.databaseUrl,
+  ...(config.databaseUrl ? { connectionString: config.databaseUrl } : {}),
   max: Number(process.env.PG_POOL_MAX || 10),
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
@@ -20,6 +16,9 @@ pool.on('error', (error) => {
 });
 
 export async function query(text, params = []) {
+  if (!config.databaseUrl) {
+    throw new Error('DATABASE_URL is required. Configure PostgreSQL before using database-backed services.');
+  }
   return pool.query(text, params);
 }
 
