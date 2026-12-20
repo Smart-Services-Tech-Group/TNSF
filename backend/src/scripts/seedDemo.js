@@ -1,198 +1,68 @@
-import mongoose from 'mongoose';
-import { config } from '../config.js';
-import {
-  Article,
-  CommunityPost,
-  Contest,
-  Issue,
-  JournalEntry,
-  LiveSession,
-  NotificationItem,
-  Opportunity,
-  ScienceItem,
-  ShortVideo,
-} from '../models.js';
+import { query, closeDatabase } from '../db.js';
 
-await mongoose.connect(config.mongoUri);
+const future = (days) => new Date(Date.now() + days * 86400000);
+try {
+  const issue = await query(`
+    INSERT INTO issues (title,magazine,volume,issue_number,year,status,published_at,description)
+    VALUES ('Sample TNSF Science & Education Issue (Replace With Verified Issue)','Thulir',1,1,2026,'published',NOW(),
+      'Sample issue entry for local verification. Replace with verified TNSF issue records before production launch.')
+    ON CONFLICT (volume,issue_number,year) DO UPDATE SET title=EXCLUDED.title,magazine=EXCLUDED.magazine,
+      status=EXCLUDED.status,published_at=EXCLUDED.published_at,description=EXCLUDED.description
+    RETURNING id`);
+  const issueId=issue.rows[0].id;
+  const article=await query(`
+    INSERT INTO articles (title,slug,category,abstract,issue_id,published_at,license,full_text,status)
+    VALUES ('Sample Note: Grassroots Science Communication & Inquiry','sample-science-communication-in-tamil-nadu','Science Communication',
+      'Sample entry demonstrating article reading, keyword indexing, and open-access metadata presentation. Replace with verified TNSF articles before public release.',
+      $1,NOW(),'Educational Reference','Sample full text for local screening and article detail view testing.','published')
+    ON CONFLICT (slug) DO UPDATE SET title=EXCLUDED.title,category=EXCLUDED.category,abstract=EXCLUDED.abstract,
+      issue_id=EXCLUDED.issue_id,published_at=EXCLUDED.published_at,license=EXCLUDED.license,full_text=EXCLUDED.full_text
+    RETURNING id`,[issueId]);
+  const articleId=article.rows[0].id;
+  await query('DELETE FROM article_authors WHERE article_id=$1',[articleId]);
+  await query('INSERT INTO article_authors(article_id,name,affiliation,position) VALUES($1,$2,$3,0)',[articleId,'Sample Contributor','TNSF Community Archive']);
+  await query('DELETE FROM article_keywords WHERE article_id=$1',[articleId]);
+  for(const keyword of ['science communication','education','sample']) await query('INSERT INTO article_keywords(article_id,keyword) VALUES($1,$2) ON CONFLICT DO NOTHING',[articleId,keyword]);
 
-const issue = await Issue.findOneAndUpdate(
-  { volume: 1, issueNumber: 1, year: 2026 },
-  {
-    title: 'Sample TNSF Science & Education Issue (Replace With Verified Issue)',
-    magazine: 'Thulir',
-    volume: 1,
-    issueNumber: 1,
-    year: 2026,
-    status: 'published',
-    publishedAt: new Date(),
-    description: 'Sample issue entry for local verification. Replace with verified TNSF issue records before production launch.',
-  },
-  { upsert: true, new: true, setDefaultsOnInsert: true }
-);
+  const feeds=[
+    ['ISRO Recent Mission Updates & Press Releases','Official Indian Space Research Organisation mission updates, launch press releases, and space science announcements.','Space & Astronomy','ISRO (Official)','https://www.isro.gov.in/Press.html','2026-09-28T00:00:00Z',true],
+    ['NASA Science News & Mission Discoveries','Official NASA science updates covering astrophysics, Earth observation, planetary science, and space telescopes.','Space & Astronomy','NASA Science (Official)','https://science.nasa.gov/science-news/','2026-11-19T00:00:00Z',true],
+    ['Current Science & Open-Access Indian Research Portal','Peer-reviewed multidisciplinary research and science communication published in collaboration with the Indian Academy of Sciences.','Research','Indian Academy of Sciences','https://www.ias.ac.in/Journals/Overview/','2026-10-01T00:00:00Z',false]
+  ];
+  for(const x of feeds) await query(`INSERT INTO science_items(title,summary,category,publisher,source_url,published_at,trending,is_sample_data)
+    VALUES($1,$2,$3,$4,$5,$6,$7,TRUE) ON CONFLICT DO NOTHING`,x);
 
-await Article.findOneAndUpdate(
-  { slug: 'sample-science-communication-in-tamil-nadu' },
-  {
-    title: 'Sample Note: Grassroots Science Communication & Inquiry',
-    slug: 'sample-science-communication-in-tamil-nadu',
-    category: 'Science Communication',
-    abstract: 'Sample entry demonstrating article reading, keyword indexing, and open-access metadata presentation. Replace with verified TNSF articles before public release.',
-    authors: [{ name: 'Sample Contributor', affiliation: 'TNSF Community Archive' }],
-    keywords: ['science communication', 'education', 'sample'],
-    issue: issue._id,
-    status: 'published',
-    publishedAt: new Date(),
-    license: 'Educational Reference',
-    fullText: 'Sample full text for local screening and article detail view testing.',
-  },
-  { upsert: true, new: true, setDefaultsOnInsert: true }
-);
+  const journals=[
+    ['Current Science','Current Science Association & Indian Academy of Sciences','Indian','Multidisciplinary Science','0011-3891','Open Access','https://ojs.currentscience.ac.in/','Multidisciplinary scientific journal covering research articles, reviews, and science policy discussions.'],
+    ['Indian Academy of Sciences Journals','Indian Academy of Sciences','Open-Access','Physics, Chemistry, Biosciences, Earth & Math','','Online / Open Access','https://www.ias.ac.in/Journals/Overview/','Directory of Indian Academy of Sciences journals including Resonance, Pramana, and Current Science.']
+  ];
+  for(const j of journals) await query(`INSERT INTO journal_entries(name,publisher,scope,discipline,issn,access_type,url,description)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,j);
 
-const feedSeed = [
-  {
-    title: 'ISRO Recent Mission Updates & Press Releases',
-    summary: 'Official Indian Space Research Organisation mission updates, launch press releases, and space science announcements.',
-    category: 'Space & Astronomy',
-    publisher: 'ISRO (Official)',
-    sourceUrl: 'https://www.isro.gov.in/Press.html',
-    publishedAt: new Date('2026-09-28T00:00:00Z'),
-    trending: true,
-    isSampleData: true,
-  },
-  {
-    title: 'NASA Science News & Mission Discoveries',
-    summary: 'Official NASA science updates covering astrophysics, Earth observation, planetary science, and space telescopes.',
-    category: 'Space & Astronomy',
-    publisher: 'NASA Science (Official)',
-    sourceUrl: 'https://science.nasa.gov/science-news/',
-    publishedAt: new Date('2026-11-19T00:00:00Z'),
-    trending: true,
-    isSampleData: true,
-  },
-  {
-    title: 'Current Science & Open-Access Indian Research Portal',
-    summary: 'Peer-reviewed multidisciplinary research and science communication published in collaboration with the Indian Academy of Sciences.',
-    category: 'Research',
-    publisher: 'Indian Academy of Sciences',
-    sourceUrl: 'https://www.ias.ac.in/Journals/Overview/',
-    publishedAt: new Date('2026-10-01T00:00:00Z'),
-    trending: false,
-    isSampleData: true,
-  },
-];
-for (const item of feedSeed) {
-  await ScienceItem.findOneAndUpdate({ title: item.title }, item, { upsert: true, new: true });
-}
-
-const journalSeed = [
-  {
-    name: 'Current Science',
-    publisher: 'Current Science Association & Indian Academy of Sciences',
-    scope: 'Indian',
-    discipline: 'Multidisciplinary Science',
-    issn: '0011-3891',
-    accessType: 'Open Access',
-    url: 'https://ojs.currentscience.ac.in/',
-    description: 'Multidisciplinary scientific journal covering research articles, reviews, and science policy discussions.',
-  },
-  {
-    name: 'Indian Academy of Sciences Journals',
-    publisher: 'Indian Academy of Sciences',
-    scope: 'Open-Access',
-    discipline: 'Physics, Chemistry, Biosciences, Earth & Math',
-    issn: '',
-    accessType: 'Online / Open Access',
-    url: 'https://www.ias.ac.in/Journals/Overview/',
-    description: 'Directory of Indian Academy of Sciences journals including Resonance, Pramana, and Current Science.',
-  },
-];
-for (const j of journalSeed) {
-  await JournalEntry.findOneAndUpdate({ name: j.name }, j, { upsert: true, new: true });
-}
-
-const sampleOpp = await Opportunity.findOneAndUpdate(
-  { title: 'Sample Fellowship / Exam Listing — Replace Before Launch' },
-  {
-    title: 'Sample Fellowship / Exam Listing — Replace Before Launch',
-    organization: 'Sample Research Directory',
-    type: 'Fellowship',
-    eligibility: 'Sample placeholder for testing search, filters, and deadline display.',
-    deadline: new Date(Date.now() + 30 * 24 * 3600 * 1000),
-    location: 'India',
-    applyUrl: 'https://www.ias.ac.in/',
-    summary: 'Sample placeholder entry. Replace with verified official notifications before production use.',
-    isSampleData: true,
-  },
-  { upsert: true, new: true }
-);
-
-const liveSeed = await LiveSession.findOneAndUpdate(
-  { title: 'Sample Science Seminar: Inquiry-Based Classroom Experiments' },
-  {
-    title: 'Sample Science Seminar: Inquiry-Based Classroom Experiments',
-    speaker: 'Sample Educator Panel',
-    sessionType: 'Science Seminar',
-    scheduledAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
-    streamUrl: 'https://tnsf.co.in/',
-    recordingUrl: 'https://tnsf.co.in/thulir-talent-test/',
-    description: 'Sample interactive session demonstrating registration and schedule flow.',
-  },
-  { upsert: true, new: true }
-);
-
-const contest = await Contest.findOneAndUpdate(
-  { title: 'Sample Short Science Video Challenge (Demo)' },
-  {
-    title: 'Sample Short Science Video Challenge (Demo)',
-    category: 'Everyday Physics & Nature',
-    rules: 'Short educational video explaining a real-world scientific concept clearly; community voting enabled once per browser/network.',
-    deadline: new Date(Date.now() + 21 * 24 * 3600 * 1000),
-    status: 'open',
-  },
-  { upsert: true, new: true }
-);
-
-await ShortVideo.findOneAndUpdate(
-  { title: 'Sample Pendulum & Simple Harmonic Motion Demo' },
-  {
-    title: 'Sample Pendulum & Simple Harmonic Motion Demo',
-    description: 'Sample educational video record demonstrating short-video feed, likes, comments, and contest voting.',
-    category: 'Physics',
-    creatorName: 'Sample Science Educator',
-    creatorRole: 'teacher',
-    videoUrl: 'https://science.nasa.gov/science-news/',
-    storageMode: 'external_url',
-    moderationStatus: 'approved',
-    contestId: contest._id,
-  },
-  { upsert: true, new: true }
-);
-
-await CommunityPost.findOneAndUpdate(
-  { title: 'Sample Discussion: Hands-On Water Quality Testing for Students' },
-  {
-    title: 'Sample Discussion: Hands-On Water Quality Testing for Students',
-    body: 'Sample community post illustrating topic filtering, likes, comments, reporting, and admin verification badges.',
-    topic: 'Environment',
-    authorName: 'Sample Teacher',
-    authorRole: 'teacher',
-    authorVerified: true,
-    moderationStatus: 'approved',
-  },
-  { upsert: true, new: true }
-);
-
-await NotificationItem.findOneAndUpdate(
-  { title: 'Platform Starter Seeded' },
-  {
-    title: 'Platform Starter Seeded',
-    message: 'Sample records are loaded for local testing. Replace sample entries with verified TNSF data before public launch.',
-    audienceRole: 'all',
-    category: 'system',
-    linkUrl: 'https://tnsf.co.in/',
-  },
-  { upsert: true, new: true }
-);
-
-console.log('Seeded sample records (marked as sample/placeholder where applicable). Opportunity ID:', sampleOpp._id, 'Live ID:', liveSeed._id);
-await mongoose.disconnect();
+  await query(`INSERT INTO opportunities(title,organization,type,eligibility,deadline,location,apply_url,summary,is_sample_data)
+    VALUES('Sample Fellowship / Exam Listing — Replace Before Launch','Sample Research Directory','Fellowship',
+    'Sample placeholder for testing search, filters, and deadline display.',$1,'India','https://www.ias.ac.in/',
+    'Sample placeholder entry. Replace with verified official notifications before production use.',TRUE)
+    ON CONFLICT DO NOTHING`,[future(30)]);
+  const session=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description)
+    VALUES('Sample Science Seminar: Inquiry-Based Classroom Experiments','Sample Educator Panel','Science Seminar',$1,
+    'https://tnsf.co.in/','https://tnsf.co.in/thulir-talent-test/','Sample interactive session demonstrating registration and schedule flow.')
+    RETURNING id`,[future(7)]);
+  const contest=await query(`INSERT INTO contests(title,category,rules,deadline,status)
+    VALUES('Sample Short Science Video Challenge (Demo)','Everyday Physics & Nature',
+    'Short educational video explaining a real-world scientific concept clearly; community voting enabled once per browser/network.',$1,'open')
+    RETURNING id`,[future(21)]);
+  await query(`INSERT INTO videos(title,description,category,creator_name,creator_role,video_url,storage_mode,moderation_status,contest_id)
+    VALUES('Sample Pendulum & Simple Harmonic Motion Demo',
+    'Sample educational video record demonstrating short-video feed, likes, comments, and contest voting.',
+    'Physics','Sample Science Educator','teacher','https://science.nasa.gov/science-news/','external_url','approved',$1)
+    ON CONFLICT DO NOTHING`,[contest.rows[0].id]);
+  await query(`INSERT INTO community_posts(title,body,topic,author_name,author_role,author_verified,moderation_status)
+    VALUES('Sample Discussion: Hands-On Water Quality Testing for Students',
+    'Sample community post illustrating topic filtering, likes, comments, reporting, and admin verification badges.',
+    'Environment','Sample Teacher','teacher',TRUE,'approved') ON CONFLICT DO NOTHING`);
+  await query(`INSERT INTO notifications(title,message,audience_role,category,link_url)
+    VALUES('Platform Starter Seeded','Sample records are loaded for local testing. Replace sample entries with verified TNSF data before public launch.',
+    'all','system','https://tnsf.co.in/') ON CONFLICT DO NOTHING`);
+  console.log('Seeded sample PostgreSQL records. These entries are placeholders; replace them with verified TNSF content before launch.');
+} finally { await closeDatabase(); }
