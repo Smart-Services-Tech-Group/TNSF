@@ -95,7 +95,7 @@ async function importArticles() {
       created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()
     });
     await pool.query('DELETE FROM article_authors WHERE article_id=$1',[id]);
-    for(let i=0;i<array(d.authors).length;i++){const a=d.authors[i];await pool.query('INSERT INTO article_authors(article_id,name,affiliation,email,position) VALUES($1,$2,$3,$4,$5)',[id,text(a.name,'Unknown'),text(a.affiliation),text(a.email),i]);}
+    for(let i=0;i<array(d.authors).length;i++){const a=d.authors[i];await pool.query('INSERT INTO article_authors(article_id,name,affiliation,email,position,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(a.name,'Unknown'),text(a.affiliation),text(a.email),i,legacy(a)]);}
     await pool.query('DELETE FROM article_keywords WHERE article_id=$1',[id]);
     for(const k of array(d.keywords))await pool.query('INSERT INTO article_keywords(article_id,keyword) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,text(k)]);
     await pool.query('DELETE FROM article_references WHERE article_id=$1',[id]);
@@ -116,9 +116,9 @@ async function importCommunityPosts() {
     await pool.query('DELETE FROM post_likes WHERE post_id=$1',[id]);
     for(const key of array(d.likes))await pool.query('INSERT INTO post_likes(post_id,voter_key) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,text(key)]);
     await pool.query('DELETE FROM post_comments WHERE post_id=$1',[id]);
-    for(const x of array(d.comments))await pool.query('INSERT INTO post_comments(post_id,author_name,author_role,body,created_at) VALUES($1,$2,$3,$4,$5)',[id,text(x.authorName,'Member'),text(x.authorRole,'member'),text(x.body),dateOf(x.createdAt)||new Date()]);
+    for(const x of array(d.comments))await pool.query('INSERT INTO post_comments(post_id,author_name,author_role,body,created_at,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(x.authorName,'Member'),text(x.authorRole,'member'),text(x.body),dateOf(x.createdAt)||new Date(),legacy(x)]);
     await pool.query('DELETE FROM post_reports WHERE post_id=$1',[id]);
-    for(const x of array(d.reports))await pool.query('INSERT INTO post_reports(post_id,reported_by_name,reason,status,created_at) VALUES($1,$2,$3,$4,$5)',[id,text(x.reportedByName,'Community Member'),text(x.reason),text(x.status,'open'),dateOf(x.createdAt)||new Date()]);
+    for(const x of array(d.reports))await pool.query('INSERT INTO post_reports(post_id,reported_by_name,reason,status,created_at,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(x.reportedByName,'Community Member'),text(x.reason),text(x.status,'open'),dateOf(x.createdAt)||new Date(),legacy(x)]);
     imported++;
   }
 }
@@ -133,7 +133,7 @@ async function importSessions() {
       description:text(d.description),created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()
     });
     await pool.query('DELETE FROM session_registrations WHERE session_id=$1',[id]);
-    for(const a of array(d.registeredAttendees))await pool.query('INSERT INTO session_registrations(session_id,name,email,role,registered_at) VALUES($1,$2,$3,$4,$5)',[id,a.name??null,a.email??null,a.role??null,dateOf(a.registeredAt)||new Date()]);
+    for(const a of array(d.registeredAttendees))await pool.query('INSERT INTO session_registrations(session_id,name,email,role,registered_at,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,a.name??null,a.email??null,a.role??null,dateOf(a.registeredAt)||new Date(),legacy(a)]);
     imported++;
   }
 }
@@ -160,9 +160,9 @@ async function importVideos() {
       created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()
     });
     await pool.query('DELETE FROM video_comments WHERE video_id=$1',[id]);
-    for(const x of array(d.comments))await pool.query('INSERT INTO video_comments(video_id,author_name,author_role,body,created_at) VALUES($1,$2,$3,$4,$5)',[id,text(x.authorName,'Member'),text(x.authorRole,'member'),text(x.body),dateOf(x.createdAt)||new Date()]);
+    for(const x of array(d.comments))await pool.query('INSERT INTO video_comments(video_id,author_name,author_role,body,created_at,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(x.authorName,'Member'),text(x.authorRole,'member'),text(x.body),dateOf(x.createdAt)||new Date(),legacy(x)]);
     await pool.query('DELETE FROM video_reports WHERE video_id=$1',[id]);
-    for(const x of array(d.reports))await pool.query('INSERT INTO video_reports(video_id,reported_by_name,reason,status,created_at) VALUES($1,$2,$3,$4,$5)',[id,text(x.reportedByName,'Community Member'),text(x.reason),text(x.status,'open'),dateOf(x.createdAt)||new Date()]);
+    for(const x of array(d.reports))await pool.query('INSERT INTO video_reports(video_id,reported_by_name,reason,status,created_at,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(x.reportedByName,'Community Member'),text(x.reason),text(x.status,'open'),dateOf(x.createdAt)||new Date(),legacy(x)]);
     imported++;
   }
   for(const d of await readCollection('contests.json')){
