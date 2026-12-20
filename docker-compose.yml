@@ -5,7 +5,7 @@ services:
     env_file:
       - ./backend/.env
     environment:
-      DATABASE_URL: postgresql://tnsf:${POSTGRES_PASSWORD}@host.docker.internal:5432/tnsf
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the Docker PostgreSQL host connection}
       PORT: 8000
     ports:
       - "8000:8000"
