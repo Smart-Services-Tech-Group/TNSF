@@ -177,7 +177,7 @@ const registerSchema = z.object({
   bio: z.string().max(1000).optional().default(''),
 });
 
-const userSelect = \`
+const userSelect = `
   id AS "_id", name, email, role, active,
   email_verified AS "emailVerified",
   profile_verified AS "profileVerified",
@@ -185,7 +185,7 @@ const userSelect = \`
   last_login_at AS "lastLoginAt",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
-\`;
+`;
 
 app.post('/api/auth/register', moderateFields(['bio']), async (req, res, next) => {
   try {
@@ -197,17 +197,17 @@ app.post('/api/auth/register', moderateFields(['bio']), async (req, res, next) =
     const verifyHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
     const result = await query(
-      \`INSERT INTO users
+      `INSERT INTO users
         (name, email, password_hash, role, active, email_verified,
          email_verification_token_hash, profile_verified, institution, district,
          qualifications, bio)
        VALUES ($1,$2,$3,$4,TRUE,FALSE,$5,FALSE,$6,$7,$8,$9)
-       RETURNING \${userSelect}\`,
+       RETURNING ${userSelect}`,
       [parsed.data.name, email, passwordHash, safeRole, verifyHash, parsed.data.institution,
        parsed.data.district, parsed.data.qualifications, parsed.data.bio],
     );
     const user = result.rows[0];
-    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, \`Registered \${email} as \${safeRole}\`);
+    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, `Registered ${email} as ${safeRole}`);
     res.status(201).json({
       token: signToken(user),
       user: {
@@ -229,9 +229,9 @@ app.post('/api/auth/verify-email', async (req, res, next) => {
     if (!rawToken) return res.status(400).json({ error: 'Verification token is required' });
     const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const result = await query(
-      \`UPDATE users SET email_verified = TRUE, email_verification_token_hash = NULL,
+      `UPDATE users SET email_verified = TRUE, email_verification_token_hash = NULL,
          updated_at = NOW()
-       WHERE email_verification_token_hash = $1 RETURNING id\`,
+       WHERE email_verification_token_hash = $1 RETURNING id`,
       [hash],
     );
     if (!result.rowCount) return res.status(400).json({ error: 'Invalid or expired verification token' });
@@ -243,8 +243,8 @@ app.post('/api/auth/login', async (req, res, next) => {
   try {
     const parsed = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid email and password are required' });
-    const result = await query(\`SELECT \${userSelect}, password_hash AS "passwordHash"
-      FROM users WHERE email = $1 LIMIT 1\`, [parsed.data.email.toLowerCase()]);
+    const result = await query(`SELECT ${userSelect}, password_hash AS "passwordHash"
+      FROM users WHERE email = $1 LIMIT 1`, [parsed.data.email.toLowerCase()]);
     const user = result.rows[0];
     if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
@@ -267,9 +267,9 @@ app.post('/api/auth/login', async (req, res, next) => {
 app.post('/api/auth/logout', requireAuth, async (req, res, next) => {
   try {
     await query(
-      \`INSERT INTO revoked_sessions (session_digest, expires_at)
+      `INSERT INTO revoked_sessions (session_digest, expires_at)
        VALUES ($1, $2) ON CONFLICT (session_digest)
-       DO UPDATE SET expires_at = EXCLUDED.expires_at\`,
+       DO UPDATE SET expires_at = EXCLUDED.expires_at`,
       [req.sessionDigest, req.sessionExpiresAt],
     );
     await recordAudit(req, 'USER_LOGOUT', 'User', req.user._id, 'Session ended');
@@ -279,7 +279,7 @@ app.post('/api/auth/logout', requireAuth, async (req, res, next) => {
 
 app.get('/api/auth/me', requireAuth, async (req, res, next) => {
   try {
-    const result = await query(\`SELECT \${userSelect} FROM users WHERE id = $1 LIMIT 1\`, [req.user._id]);
+    const result = await query(`SELECT ${userSelect} FROM users WHERE id = $1 LIMIT 1`, [req.user._id]);
     const user = result.rows[0];
     if (!user) return res.status(404).json({ error: 'User not found' });
     const areas = await query(
@@ -338,7 +338,7 @@ app.patch('/api/auth/me', requireAuth, moderateFields(['bio']), async (req, res,
         throw error;
       } finally { client.release(); }
     }
-    const result = await query(\`SELECT \${userSelect} FROM users WHERE id = $1\`, [req.user._id]);
+    const result = await query(`SELECT ${userSelect} FROM users WHERE id = $1`, [req.user._id]);
     const areas = await query(
       'SELECT research_area FROM user_research_areas WHERE user_id = $1 ORDER BY position, research_area',
       [req.user._id],
@@ -354,9 +354,9 @@ app.post('/api/auth/forgot-password', async (req, res, next) => {
     const rawReset = crypto.randomBytes(24).toString('hex');
     const hash = crypto.createHash('sha256').update(rawReset).digest('hex');
     const result = await query(
-      \`UPDATE users SET reset_password_token_hash = $1,
+      `UPDATE users SET reset_password_token_hash = $1,
          reset_password_expires_at = NOW() + INTERVAL '1 hour', updated_at = NOW()
-       WHERE email = $2 RETURNING id\`,
+       WHERE email = $2 RETURNING id`,
       [hash, email],
     );
     res.json({
@@ -373,15 +373,15 @@ app.post('/api/auth/reset-password', async (req, res, next) => {
     const hash = crypto.createHash('sha256').update(parsed.data.token.trim()).digest('hex');
     const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
     const result = await query(
-      \`UPDATE users SET password_hash = $1, reset_password_token_hash = NULL,
+      `UPDATE users SET password_hash = $1, reset_password_token_hash = NULL,
          reset_password_expires_at = NULL, updated_at = NOW()
        WHERE reset_password_token_hash = $2 AND reset_password_expires_at > NOW()
-       RETURNING id AS "_id", email\`,
+       RETURNING id AS "_id", email`,
       [passwordHash, hash],
     );
     const user = result.rows[0];
     if (!user) return res.status(400).json({ error: 'Invalid or expired reset token' });
-    await recordAudit(req, 'PASSWORD_RESET', 'User', user._id, \`Reset password for \${user.email}\`);
+    await recordAudit(req, 'PASSWORD_RESET', 'User', user._id, `Reset password for ${user.email}`);
     res.json({ reset: true, message: 'Password updated. You can now sign in.' });
   } catch (e) { next(e); }
 });
