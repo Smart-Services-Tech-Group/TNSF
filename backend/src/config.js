@@ -8,7 +8,7 @@ const secret = process.env.JWT_SECRET || (process.env.NODE_ENV !== 'production' 
 export const config = {
   port: Number(process.env.PORT || 8000),
   nodeEnv: process.env.NODE_ENV || 'development',
-  mongoUri: process.env.MONGODB_URI || '',
+  databaseUrl: process.env.DATABASE_URL || '',
   jwtSecret: secret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '8h',
   publicSiteUrl: process.env.PUBLIC_SITE_URL || 'http://localhost:5173',
@@ -19,8 +19,8 @@ export const config = {
   newsApiKey: process.env.SCIENCE_NEWS_API_KEY || '',
 };
 
-if (!config.mongoUri) {
-  console.warn('[config] MONGODB_URI is not set; database-backed endpoints require a running MongoDB instance.');
+if (!config.databaseUrl) {
+  console.warn('[config] DATABASE_URL is not set; PostgreSQL-backed endpoints require a configured PostgreSQL database.');
 }
 if (!config.jwtSecret || config.jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be at least 32 characters long');
