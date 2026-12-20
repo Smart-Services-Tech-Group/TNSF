@@ -384,7 +384,7 @@ app.get('/api/articles', async (req, res, next) => {
       values.push(String(req.query.category).slice(0, 100));
       where.push("a.category = $" + values.length);
     }
-    if (req.query.year && /^\\d{4}$/.test(String(req.query.year))) {
+    if (req.query.year && String(req.query.year).length === 4 && Number.isInteger(Number(req.query.year))) {
       values.push(Number(req.query.year));
       where.push("EXTRACT(YEAR FROM a.published_at) = $" + values.length);
     }
