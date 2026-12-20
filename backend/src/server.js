@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import mongoose from 'mongoose';
-import { query, checkDatabaseConnection } from './db.js';
+import { pool, query, checkDatabaseConnection, closeDatabase } from './db.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -12,22 +11,7 @@ import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from './config.js';
-import {
-  ACCOUNT_ROLES,
-  Article,
-  AuditLog,
-  CommunityPost,
-  Contest,
-  Issue,
-  JournalEntry,
-  LiveSession,
-  NotificationItem,
-  Opportunity,
-  PUBLIC_REGISTRATION_ROLES,
-  ScienceItem,
-  ShortVideo,
-  User,
-} from './models.js';
+import { ACCOUNT_ROLES, PUBLIC_REGISTRATION_ROLES } from './models.js';
 import { recordAudit, requireAuth, requireRole } from './middleware.js';
 import { createScreening } from './screening.js';
 import { scanQuetext } from './quetext.js';
@@ -160,7 +144,7 @@ app.get('/api/health', async (_req, res) => {
     service: 'tnsf-science-platform-api',
     dbConnected: postgresConnected,
     database,
-    legacyMongoConnected: mongoose.connection.readyState === 1,
+    legacyMongoConnected: false,
     time: new Date().toISOString(),
   });
 });
@@ -1224,151 +1208,26 @@ app.patch('/api/admin/videos/:id/moderate', requireAuth, requireRole(...staffRol
   } catch (e) { next(e); }
 });
 
-app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'rules']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(3).max(220),
-        category: z.string().max(100).optional().default('Science Experiments'),
-        rules: z.string().trim().min(5).max(4000),
-        deadline: z.string(),
-        status: z.enum(['open', 'judging', 'completed']).optional().default('open'),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid contest details', details: parsed.error.issues });
-    const contest = await Contest.create({ ...parsed.data, deadline: new Date(parsed.data.deadline) });
-    await recordAudit(req, 'CREATE_CONTEST', 'Contest', contest._id, contest.title);
-    res.status(201).json({ contest });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title','rules']), async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(3).max(220),category:z.string().max(100).optional().default('Science Experiments'),rules:z.string().trim().min(5).max(4000),deadline:z.string().datetime(),status:z.enum(['open','judging','completed']).optional().default('open')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest details',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO contests(title,category,rules,deadline,status) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.category,d.rules,new Date(d.deadline),d.status]);await recordAudit(req,'CREATE_CONTEST','Contest',r.rows[0]._id,r.rows[0].title);res.status(201).json({contest:r.rows[0]});}catch(e){next(e);}
 });
-
-app.patch('/api/admin/contests/:id/judge', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
-  try {
-    const status = req.body?.status || 'completed';
-    const winnerSubmissionId = req.body?.winnerSubmissionId || null;
-    const contest = await Contest.findByIdAndUpdate(
-      req.params.id,
-      { status, winnerSubmissionId },
-      { new: true }
-    ).lean();
-    if (!contest) return res.status(404).json({ error: 'Contest not found' });
-    await recordAudit(req, 'JUDGE_CONTEST', 'Contest', contest._id, `status=${status}`);
-    res.json({ contest });
-  } catch (e) {
-    next(e);
-  }
+app.patch('/api/admin/contests/:id/judge',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
+ try{const p=z.object({status:z.enum(['open','judging','completed']).optional().default('completed'),winnerSubmissionId:objectId.nullable().optional()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest judgement'});const r=await query(`UPDATE contests SET status=$2,winner_submission_id=$3,updated_at=NOW() WHERE id=$1 RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[req.params.id,p.data.status,p.data.winnerSubmissionId||null]);if(!r.rowCount)return res.status(404).json({error:'Contest not found'});await recordAudit(req,'JUDGE_CONTEST','Contest',r.rows[0]._id,`status=${r.rows[0].status}`);res.json({contest:r.rows[0]});}catch(e){next(e);}
 });
-
-app.post('/api/admin/science-feed', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'summary']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(300),
-        summary: z.string().trim().min(10).max(3000),
-        category: z.string().max(100).default('Research'),
-        publisher: z.string().trim().min(2).max(180),
-        sourceUrl: z.string().url().max(500),
-        publishedAt: z.string().optional(),
-        trending: z.boolean().optional().default(false),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid science item', details: parsed.error.issues });
-    const item = await ScienceItem.create({
-      ...parsed.data,
-      publishedAt: parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date(),
-      isSampleData: false,
-    });
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/science-feed',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(300),summary:z.string().trim().min(10).max(3000),category:z.enum(['Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research']).default('Research'),publisher:z.string().trim().min(2).max(180),sourceUrl:z.string().url().max(500),publishedAt:z.string().optional(),trending:z.boolean().optional().default(false)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid science item',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO science_items(title,summary,category,publisher,source_url,published_at,trending,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,FALSE) RETURNING id AS "_id",title,summary,category,publisher,source_url AS "sourceUrl",published_at AS "publishedAt",trending,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.summary,d.category,d.publisher,d.sourceUrl,d.publishedAt?new Date(d.publishedAt):new Date(),d.trending]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
 });
-
-app.post('/api/admin/opportunities', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'summary', 'eligibility']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(260),
-        organization: z.string().trim().min(2).max(200),
-        type: z.string().max(100).default('Government Exam'),
-        eligibility: z.string().trim().min(3).max(1000),
-        deadline: z.string(),
-        location: z.string().max(160).optional().default('India'),
-        applyUrl: z.string().url().max(500),
-        summary: z.string().max(2000).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid opportunity payload', details: parsed.error.issues });
-    const item = await Opportunity.create({ ...parsed.data, deadline: new Date(parsed.data.deadline), isSampleData: false });
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/opportunities',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary','eligibility']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(260),organization:z.string().trim().min(2).max(200),type:z.enum(['Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam']).default('Government Exam'),eligibility:z.string().trim().min(3).max(1000),deadline:z.string().datetime(),location:z.string().max(160).optional().default('India'),applyUrl:z.string().url().max(500),summary:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid opportunity payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO opportunities(title,organization,type,eligibility,deadline,location,apply_url,summary,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,FALSE) RETURNING id AS "_id",title,organization,type,eligibility,deadline,location,apply_url AS "applyUrl",summary,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.organization,d.type,d.eligibility,new Date(d.deadline),d.location,d.applyUrl,d.summary]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
 });
-
-app.post('/api/admin/journals', requireAuth, requireRole(...staffRoles), moderateFields(['description']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(3).max(240),
-        publisher: z.string().trim().min(2).max(200),
-        scope: z.string().max(100).default('Open-Access'),
-        discipline: z.string().max(120).optional().default('Multidisciplinary Science'),
-        issn: z.string().max(50).optional().default(''),
-        accessType: z.string().max(100).optional().default('Open Access'),
-        url: z.string().url().max(500),
-        description: z.string().max(1500).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid journal entry', details: parsed.error.issues });
-    const item = await JournalEntry.create(parsed.data);
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/journals',requireAuth,requireRole(...staffRoles),moderateFields(['description']),async(req,res,next)=>{
+ try{const p=z.object({name:z.string().trim().min(3).max(240),publisher:z.string().trim().min(2).max(200),scope:z.enum(['Indian','International','Open-Access','Research Report','Educational Resource']).default('Open-Access'),discipline:z.string().max(120).optional().default('Multidisciplinary Science'),issn:z.string().max(50).optional().default(''),accessType:z.string().max(100).optional().default('Open Access'),url:z.string().url().max(500),description:z.string().max(1500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid journal entry',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO journal_entries(name,publisher,scope,discipline,issn,access_type,url,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id AS "_id",name,publisher,scope,discipline,issn,access_type AS "accessType",url,description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.name,d.publisher,d.scope,d.discipline,d.issn,d.accessType,d.url,d.description]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
 });
-
-app.post('/api/admin/live-sessions', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'description']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(240),
-        speaker: z.string().trim().min(2).max(160),
-        sessionType: z.string().max(100).optional().default('Live Webinar'),
-        scheduledAt: z.string(),
-        streamUrl: z.string().max(500).optional().default(''),
-        recordingUrl: z.string().max(500).optional().default(''),
-        description: z.string().max(2000).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid live session payload', details: parsed.error.issues });
-    const session = await LiveSession.create({ ...parsed.data, scheduledAt: new Date(parsed.data.scheduledAt) });
-    res.status(201).json({ session });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/live-sessions',requireAuth,requireRole(...staffRoles),moderateFields(['title','description']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(240),speaker:z.string().trim().min(2).max(160),sessionType:z.enum(['Live Webinar','Science Seminar','Online Class','Recorded Session']).default('Live Webinar'),scheduledAt:z.string().datetime(),streamUrl:z.string().max(500).optional().default(''),recordingUrl:z.string().max(500).optional().default(''),description:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid live session payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id AS "_id",title,speaker,session_type AS "sessionType",scheduled_at AS "scheduledAt",stream_url AS "streamUrl",recording_url AS "recordingUrl",description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.speaker,d.sessionType,new Date(d.scheduledAt),d.streamUrl,d.recordingUrl,d.description]);res.status(201).json({session:r.rows[0]});}catch(e){next(e);}
 });
-
-app.post('/api/admin/notifications', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'message']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(3).max(200),
-        message: z.string().trim().min(4).max(1500),
-        audienceRole: z.string().max(60).optional().default('all'),
-        category: z.string().max(60).optional().default('announcement'),
-        linkUrl: z.string().max(500).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid notification payload', details: parsed.error.issues });
-    const item = await NotificationItem.create(parsed.data);
-    await recordAudit(req, 'CREATE_NOTIFICATION', 'NotificationItem', item._id, item.title);
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/notifications',requireAuth,requireRole(...staffRoles),moderateFields(['title','message']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(3).max(200),message:z.string().trim().min(4).max(1500),audienceRole:z.string().max(60).optional().default('all'),category:z.string().max(80).optional().default('announcement'),linkUrl:z.string().max(500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid notification payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO notifications(title,message,audience_role,category,link_url) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,message,audience_role AS "audienceRole",category,link_url AS "linkUrl",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.message,d.audienceRole,d.category,d.linkUrl]);await recordAudit(req,'CREATE_NOTIFICATION','NotificationItem',r.rows[0]._id,r.rows[0].title);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
 });
 
 app.get('/api/admin/audit-logs', requireAuth, requireRole('admin', 'super_admin'), async (_req, res, next) => {
@@ -1382,37 +1241,8 @@ app.get('/api/admin/audit-logs', requireAuth, requireRole('admin', 'super_admin'
   } catch (e) { next(e); }
 });
 
-app.post('/api/screening/check', requireAuth, requireRole(...staffRoles), rateLimit({windowMs:60000,limit:5}), async (req, res, next) => {
-  try {
-    const parsed = z.object({
-      text: z.string().trim().min(1).max(1000000).optional(),
-      articleId: objectId.optional(),
-      useQuetext: z.boolean().default(false),
-    }).refine(data => Boolean(data.text) !== Boolean(data.articleId)).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Choose a saved article or enter manuscript text (up to 1,000,000 characters).' });
-    const { articleId, useQuetext } = parsed.data;
-    let text = parsed.data.text;
-    const filter = { status: 'published' };
-    if (articleId) {
-      const article = await Article.findById(articleId).select('abstract +fullText').lean();
-      if (!article) return res.status(404).json({ error: 'Article no longer exists.' });
-      text = article.fullText?.trim() || article.abstract;
-      filter._id = { $ne: article._id };
-    }
-    const screening = createScreening(text);
-    if (screening.eligible) {
-      const cursor = Article.find(filter).select('title slug abstract +fullText')
-        .sort({ publishedAt: -1, _id: -1 }).limit(5000).lean().cursor({ batchSize: 10 });
-      for await (const source of cursor) screening.compare(source);
-    }
-    const result = screening.report();
-    if (useQuetext && result.eligible) {
-      result.quetext = await scanQuetext({ owner: String(req.user._id), title: 'Editorial screening', text });
-    }
-    res.json(result);
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/screening/check',requireAuth,requireRole(...staffRoles),rateLimit({windowMs:60000,limit:5}),async(req,res,next)=>{
+ try{const p=z.object({text:z.string().trim().min(1).max(1000000).optional(),articleId:objectId.optional(),useQuetext:z.boolean().default(false)}).refine(d=>Boolean(d.text)!==Boolean(d.articleId)).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Choose a saved article or enter manuscript text (up to 1,000,000 characters).'});let manuscript=p.data.text;if(p.data.articleId){const a=await query('SELECT abstract,full_text AS "fullText" FROM articles WHERE id=$1',[p.data.articleId]);if(!a.rowCount)return res.status(404).json({error:'Article no longer exists.'});manuscript=a.rows[0].fullText?.trim()||a.rows[0].abstract;}const screening=createScreening(manuscript);if(screening.eligible){const sources=await query(`SELECT id AS "_id",title,slug,abstract,full_text AS "fullText" FROM articles WHERE status='published' AND ($1::uuid IS NULL OR id<>$1) ORDER BY published_at DESC NULLS LAST,id DESC LIMIT 5000`,[p.data.articleId||null]);for(const source of sources.rows)screening.compare(source);}const result=screening.report();if(p.data.useQuetext&&result.eligible)result.quetext=await scanQuetext({owner:String(req.user._id),title:'Editorial screening',text:manuscript});res.json(result);}catch(e){next(e);}
 });
 
 app.use((_req, res) => res.status(404).json({ error: 'Route not found' }));
@@ -1422,11 +1252,10 @@ app.use((err, _req, res, next) => {
     const tooLarge = err.code === 'LIMIT_FILE_SIZE';
     return res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? 'Video exceeds the 25 MB limit.' : err.message });
   }
-  if (err?.code === 11000 && err.keyPattern?.submissionKey) return res.status(409).json({ error: 'This content was already submitted.' });
-  if (err?.code === 11000) return res.status(409).json({ error: 'A record with that unique value already exists' });
+  if (err?.code === '23505' && String(err.constraint || '').includes('submission_key')) return res.status(409).json({ error: 'This content was already submitted.' });
+  if (err?.code === '23505') return res.status(409).json({ error: 'A record with that unique value already exists' });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body must be valid JSON' });
-  if (err?.name === 'CastError') return res.status(400).json({ error: `Invalid value for ${err.path || 'request parameter'}` });
-  if (err?.name === 'ValidationError') {
+  if (err?.name === 'ValidationError' || err?.code === '23514' || err?.code === '22P02') {
     return res.status(400).json({ error: 'Invalid data', details: Object.values(err.errors || {}).map((item) => item.message) });
   }
   if (err?.message === 'Origin not allowed by CORS') return res.status(403).json({ error: err.message });
@@ -1438,37 +1267,11 @@ app.use((err, _req, res, next) => {
 });
 
 async function startServer() {
-  if (config.mongoUri) {
-    try {
-      await mongoose.connect(config.mongoUri);
-      console.log('MongoDB connected');
-    } catch (err) {
-      console.error('Failed to connect to MongoDB:', err.message);
-      process.exit(1);
-    }
-  } else {
-    console.warn('[server] Starting without MONGODB_URI; database endpoints require MONGODB_URI.');
-  }
-
-  const server = app.listen(config.port, () => console.log(`API listening on ${config.port}`));
-  server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(`Port ${config.port} is already in use. Stop the other process or set PORT to a different value.`);
-    } else {
-      console.error('Server error:', err);
-    }
-    process.exit(1);
-  });
-
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, async () => {
-      console.log(`Received ${signal}, shutting down...`);
-      server.close(async () => {
-        if (mongoose.connection.readyState === 1) await mongoose.disconnect();
-        process.exit(0);
-      });
-    });
-  }
+  try { await checkDatabaseConnection(); console.log('PostgreSQL connected'); }
+  catch (err) { console.error('Failed to connect to PostgreSQL:', err.message); process.exit(1); }
+  const server=app.listen(config.port,()=>console.log(`API listening on ${config.port}`));
+  server.on('error',err=>{if(err.code==='EADDRINUSE')console.error(`Port ${config.port} is already in use. Stop the other process or set PORT to a different value.`);else console.error('Server error:',err);process.exit(1);});
+  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{console.log(`Received ${signal}, shutting down...`);server.close(async()=>{await closeDatabase();process.exit(0);});});
 }
 
 if (process.env.SKIP_SERVER_LISTEN !== 'true') {
