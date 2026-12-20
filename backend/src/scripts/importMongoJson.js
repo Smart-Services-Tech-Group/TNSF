@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { pool, closeDatabase } from '../db.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const exportDir = path.resolve(process.argv[2] || path.join(here, '../../../mongo-export'));
+const exportDir = path.resolve(process.argv[2] || path.join(here, '../../mongo-export'));
 
 function idOf(value) {
   if (value == null) return null;
