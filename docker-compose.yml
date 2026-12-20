@@ -11,6 +11,13 @@ services:
       - "8000:8000"
     volumes:
       - upload_data:/app/uploads
+    networks:
+      - tnsf_db
 
 volumes:
   upload_data:
+
+networks:
+  tnsf_db:
+    external: true
+    name: tnsf_postgres_network
