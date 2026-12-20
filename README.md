@@ -44,7 +44,7 @@ Visitors can read published content. Sign in to submit a video file (MP4, WebM o
 
 ## Local verification and deployment
 
-Run `npm test` after installing dependencies. The suite covers guest access, profanity filtering and originality screening. The upload and login flow should be verified locally against PostgreSQL and Chromium before production cutover. The project includes dependency lockfiles. For a separate production API, set VITE_API_BASE in frontend/.env before building and configure persistent storage for backend uploads. Password reset and verification emails still need a mail provider for production delivery.
+Run `npm test` after installing dependencies. The suite covers guest access, profanity filtering and originality screening. The upload and login flow should be verified locally against PostgreSQL and Chromium before production cutover. Frontend dependencies retain their lockfile; backend dependencies are installed from package.json and npm recreates the backend lockfile during setup. For a separate production API, set VITE_API_BASE in frontend/.env before building and configure persistent storage for backend uploads. Password reset and verification emails still need a mail provider for production delivery.
 
 ## Automatic profanity removal
 
