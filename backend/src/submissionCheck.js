@@ -3,7 +3,7 @@ import { filterText } from './moderation.js';
 import { query } from './db.js';
 
 function words(text) {
-  return text.normalize('NFKC').toLowerCase().replace(/[\\u200B-\\u200D\\uFEFF]/g, '').match(/[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}]*/gu) || [];
+  return text.normalize('NFKC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) || [];
 }
 
 export function contentKey(text) {
