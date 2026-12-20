@@ -686,76 +686,73 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
 
 app.post('/api/videos/:id/like', requireAuth, async (req, res, next) => {
   try {
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { $inc: { likesCount: 1 } }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.json({ likesCount: video.likesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE videos SET likes_count = likes_count + 1, updated_at = NOW() WHERE id = $1 RETURNING likes_count AS "likesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.json({ sharesCount: video.sharesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE videos SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/comments', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        body: z.string().trim().min(1).max(2000),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Comment author and text are required' });
+    const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Comment text is required' });
     const problem = await checkSubmission(parsed.data, ['body']);
     if (problem) return res.status(422).json({ error: problem });
-    const video = await ShortVideo.findByIdAndUpdate(
-      req.params.id,
-      { $push: { comments: { ...parsed.data, authorName: memberName(req), authorRole: req.user.role } } },
-      { new: true }
-    ).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.status(201).json({ comments: video.comments });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO video_comments (video_id, author_name, author_role, body)
+      SELECT id, $2, $3, $4 FROM videos WHERE id = $1
+      RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
+      [req.params.id, memberName(req), req.user.role, parsed.data.body]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.status(201).json({ comment: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/report', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        reason: z.string().trim().min(3).max(500),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Report reason is required' });
-    const video = await ShortVideo.findByIdAndUpdate(
-      req.params.id,
-      { $push: { reports: { ...parsed.data, reportedByName: memberName(req) } } },
-      { new: true }
-    ).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
+    const result = await query(`
+      INSERT INTO video_reports (video_id, reported_by_name, reason)
+      SELECT id, $2, $3 FROM videos WHERE id = $1 RETURNING id`,
+      [req.params.id, memberName(req), parsed.data.reason]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
     res.status(201).json({ reported: true });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/contests', async (_req, res, next) => {
   try {
-    const contests = await Contest.find().populate('winnerSubmissionId', 'title creatorName votesCount').sort({ deadline: -1 }).lean();
-    const submissions = await ShortVideo.find({ contestId: { $ne: null }, moderationStatus: 'approved' })
-      .sort({ votesCount: -1, createdAt: -1 })
-      .lean();
-    res.json({ contests, submissions });
-  } catch (e) {
-    next(e);
-  }
+    const [contests, submissions] = await Promise.all([
+      query(`
+        SELECT c.id AS "_id", c.title, c.category, c.rules, c.deadline, c.status,
+               c.winner_submission_id AS "winnerSubmissionId",
+               CASE WHEN v.id IS NULL THEN NULL ELSE jsonb_build_object(
+                 '_id', v.id, 'title', v.title, 'creatorName', v.creator_name, 'votesCount', v.votes_count
+               ) END AS "winnerSubmission",
+               c.created_at AS "createdAt", c.updated_at AS "updatedAt"
+          FROM contests c LEFT JOIN videos v ON v.id = c.winner_submission_id
+         ORDER BY c.deadline DESC`),
+      query(`
+        SELECT id AS "_id", title, description, category, creator_id AS "creatorId",
+               creator_name AS "creatorName", creator_role AS "creatorRole",
+               video_url AS "videoUrl", storage_mode AS "storageMode",
+               moderation_status AS "moderationStatus", likes_count AS "likesCount",
+               shares_count AS "sharesCount", contest_id AS "contestId",
+               votes_count AS "votesCount", created_at AS "createdAt"
+          FROM videos WHERE contest_id IS NOT NULL AND moderation_status = 'approved'
+         ORDER BY votes_count DESC, created_at DESC`)
+    ]);
+    res.json({ contests: contests.rows, submissions: submissions.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
@@ -764,143 +761,132 @@ app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionId)) {
       return res.status(400).json({ error: 'Valid submissionId is required' });
     }
-    const contest = await Contest.findById(req.params.id);
-    if (!contest) return res.status(404).json({ error: 'Contest not found' });
-    if (contest.status !== 'open') return res.status(400).json({ error: 'Voting is closed for this contest' });
-
     const fp = voterKey(req);
-    if (contest.voterFingerprints.includes(fp)) {
-      return res.status(429).json({ error: 'Duplicate vote detected from this browser/network for this contest.' });
+    const voted = await query(`
+      WITH eligible AS (
+        SELECT c.id AS contest_id, v.id AS video_id
+          FROM contests c JOIN videos v ON v.contest_id = c.id
+         WHERE c.id = $1 AND c.status = 'open' AND v.id = $2
+      ), inserted AS (
+        INSERT INTO contest_votes (contest_id, voter_fingerprint, video_id)
+        SELECT contest_id, $3, video_id FROM eligible
+        ON CONFLICT (contest_id, voter_fingerprint) DO NOTHING
+        RETURNING video_id
+      )
+      UPDATE videos SET votes_count = votes_count + 1, updated_at = NOW()
+       WHERE id IN (SELECT video_id FROM inserted)
+      RETURNING id AS "submissionId", votes_count AS "votesCount"`,
+      [req.params.id, submissionId, fp]);
+    if (!voted.rowCount) {
+      const contest = await query('SELECT status FROM contests WHERE id = $1', [req.params.id]);
+      if (!contest.rowCount) return res.status(404).json({ error: 'Contest not found' });
+      if (contest.rows[0].status !== 'open') return res.status(400).json({ error: 'Voting is closed for this contest' });
+      const duplicate = await query('SELECT 1 FROM contest_votes WHERE contest_id = $1 AND voter_fingerprint = $2', [req.params.id, fp]);
+      if (duplicate.rowCount) return res.status(429).json({ error: 'Duplicate vote detected from this browser/network for this contest.' });
+      return res.status(404).json({ error: 'Contest video submission not found' });
     }
-    const video = await ShortVideo.findOneAndUpdate(
-      { _id: submissionId, contestId: contest._id },
-      { $inc: { votesCount: 1 } },
-      { new: true }
-    );
-    if (!video) return res.status(404).json({ error: 'Contest video submission not found' });
-    contest.voterFingerprints.push(fp);
-    await contest.save();
-    res.json({ voted: true, submissionId: String(video._id), votesCount: video.votesCount });
-  } catch (e) {
-    next(e);
-  }
+    res.json({ voted: true, ...voted.rows[0] });
+  } catch (e) { next(e); }
 });
 
 // --- COMMUNITY POSTS & VERIFICATION ---
 app.get('/api/community/posts', async (req, res, next) => {
   try {
-    const filter = { moderationStatus: 'approved' };
-    if (req.query.topic && req.query.topic !== 'All') filter.topic = String(req.query.topic).slice(0, 80);
-    const items = await CommunityPost.find(filter).sort({ createdAt: -1 }).limit(60).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = ["p.moderation_status = 'approved'"];
+    if (req.query.topic && req.query.topic !== 'All') { values.push(String(req.query.topic).slice(0, 80)); where.push("p.topic = $" + values.length); }
+    const result = await query(`
+      SELECT p.id AS "_id", p.title, p.body, p.topic, p.author_id AS "authorId",
+             p.author_name AS "authorName", p.author_role AS "authorRole",
+             p.author_verified AS "authorVerified", p.moderation_status AS "moderationStatus",
+             p.shares_count AS "sharesCount", p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+             (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS "likesCount",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM post_comments c WHERE c.post_id = p.id), '[]'::jsonb) AS comments
+        FROM community_posts p WHERE ${where.join(' AND ')}
+       ORDER BY p.created_at DESC LIMIT 60`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(240),
-        body: z.string().trim().min(10).max(8000),
-        topic: z.string().max(80).optional().default('General Science'),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      title: z.string().trim().min(4).max(240),
+      body: z.string().trim().min(10).max(8000),
+      topic: z.string().max(80).optional().default('General Science'),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Title and body (min 10 chars) are required' });
-
-    const authorName = memberName(req);
-    const authorRole = req.user.role;
-    const isStaff = req.user && ['admin', 'super_admin', 'editor'].includes(req.user.role);
-
+    const isStaff = ['admin', 'super_admin', 'editor'].includes(req.user.role);
     const problem = await checkSubmission(parsed.data, ['title', 'body']);
     if (problem) return res.status(422).json({ error: problem });
-    const post = await CommunityPost.create({
-      submissionKey: contentKey(parsed.data.body),
-      title: parsed.data.title,
-      body: parsed.data.body,
-      topic: parsed.data.topic,
-      authorId: req.user._id,
-      authorName,
-      authorRole,
-      authorVerified: Boolean(req.user?.profileVerified || isStaff),
-      moderationStatus: 'approved',
-    });
-
-    res.status(201).json({
-      post,
-      message: 'Post published.',
-    });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO community_posts
+        (submission_key, title, body, topic, author_id, author_name, author_role, author_verified, moderation_status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'approved')
+      RETURNING id AS "_id", title, body, topic, author_id AS "authorId",
+                author_name AS "authorName", author_role AS "authorRole",
+                author_verified AS "authorVerified", moderation_status AS "moderationStatus",
+                shares_count AS "sharesCount", created_at AS "createdAt"`,
+      [contentKey(parsed.data.body), parsed.data.title, parsed.data.body, parsed.data.topic,
+       req.user._id, memberName(req), req.user.role, Boolean(req.user.profileVerified || isStaff)]);
+    res.status(201).json({ post: { ...result.rows[0], likesCount: 0, comments: [] }, message: 'Post published.' });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/like', requireAuth, async (req, res, next) => {
   try {
     const key = voterKey(req);
-    const post = await CommunityPost.findById(req.params.id);
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    const idx = post.likes.indexOf(key);
-    if (idx >= 0) post.likes.splice(idx, 1);
-    else post.likes.push(key);
-    await post.save();
-    res.json({ likesCount: post.likes.length });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      WITH removed AS (
+        DELETE FROM post_likes WHERE post_id = $1 AND voter_key = $2 RETURNING 1
+      ), added AS (
+        INSERT INTO post_likes (post_id, voter_key)
+        SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM removed)
+        ON CONFLICT DO NOTHING RETURNING 1
+      )
+      SELECT (SELECT COUNT(*)::int FROM post_likes WHERE post_id = $1) AS "likesCount",
+             EXISTS(SELECT 1 FROM community_posts WHERE id = $1) AS exists`, [req.params.id, key]);
+    if (!result.rows[0].exists) return res.status(404).json({ error: 'Post not found' });
+    res.json({ likesCount: result.rows[0].likesCount });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const post = await CommunityPost.findByIdAndUpdate(req.params.id, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    res.json({ sharesCount: post.sharesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE community_posts SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/comments', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        body: z.string().trim().min(1).max(2000),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Author name and comment text are required' });
+    const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Comment text is required' });
     const problem = await checkSubmission(parsed.data, ['body']);
     if (problem) return res.status(422).json({ error: problem });
-    const post = await CommunityPost.findByIdAndUpdate(
-      req.params.id,
-      { $push: { comments: { ...parsed.data, authorName: memberName(req), authorRole: req.user.role } } },
-      { new: true }
-    ).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    res.status(201).json({ comments: post.comments });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO post_comments (post_id, author_name, author_role, body)
+      SELECT id, $2, $3, $4 FROM community_posts WHERE id = $1
+      RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
+      [req.params.id, memberName(req), req.user.role, parsed.data.body]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    res.status(201).json({ comment: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/report', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        reason: z.string().trim().min(3).max(500),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Please provide a reason for reporting' });
-    const post = await CommunityPost.findByIdAndUpdate(
-      req.params.id,
-      { $push: { reports: { ...parsed.data, reportedByName: memberName(req) } } },
-      { new: true }
-    ).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
+    const result = await query(`
+      INSERT INTO post_reports (post_id, reported_by_name, reason)
+      SELECT id, $2, $3 FROM community_posts WHERE id = $1 RETURNING id`,
+      [req.params.id, memberName(req), parsed.data.reason]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
     res.status(201).json({ reported: true });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/notifications', async (req, res, next) => {
