@@ -391,28 +391,44 @@ app.get('/api/articles', async (req, res, next) => {
   try {
     const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1));
     const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 12));
-    const filter = { status: 'published' };
-    if (req.query.q) filter.$text = { $search: String(req.query.q).slice(0, 100) };
-    if (req.query.category) filter.category = String(req.query.category).slice(0, 100);
-    if (req.query.year && /^\d{4}$/.test(String(req.query.year))) {
-      const start = new Date(`${req.query.year}-01-01T00:00:00Z`);
-      const end = new Date(`${Number(req.query.year) + 1}-01-01T00:00:00Z`);
-      filter.publishedAt = { $gte: start, $lt: end };
+    const values = [];
+    const where = ["a.status = 'published'"];
+    if (req.query.q) {
+      values.push(String(req.query.q).slice(0, 100));
+      where.push("to_tsvector('english', coalesce(a.title,'') || ' ' || coalesce(a.abstract,'')) @@ plainto_tsquery('english', $" + values.length + ")");
     }
-    const [items, total] = await Promise.all([
-      Article.find(filter)
-        .select('-fullText')
-        .populate({ path: 'issue', select: 'title magazine volume issueNumber year' })
-        .sort({ publishedAt: -1, _id: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
-      Article.countDocuments(filter),
-    ]);
-    res.json({ items, page, limit, total, pages: Math.ceil(total / limit) });
-  } catch (e) {
-    next(e);
-  }
+    if (req.query.category) {
+      values.push(String(req.query.category).slice(0, 100));
+      where.push("a.category = $" + values.length);
+    }
+    if (req.query.year && /^\\d{4}$/.test(String(req.query.year))) {
+      values.push(Number(req.query.year));
+      where.push("EXTRACT(YEAR FROM a.published_at) = $" + values.length);
+    }
+    const whereSql = where.join(' AND ');
+    const count = await query("SELECT COUNT(*)::int AS total FROM articles a WHERE " + whereSql, values);
+    values.push(limit, (page - 1) * limit);
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract,
+             a.member_publication AS "memberPublication", a.published_at AS "publishedAt",
+             a.pdf_url AS "pdfUrl", a.doi, a.license, a.status,
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE jsonb_build_object(
+               '_id', i.id, 'title', i.title, 'magazine', i.magazine,
+               'volume', i.volume, 'issueNumber', i.issue_number, 'year', i.year
+             ) END AS issue,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       WHERE ${whereSql}
+       ORDER BY a.published_at DESC NULLS LAST, a.id DESC
+       LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+    res.json({ items: result.rows, page, limit, total: count.rows[0].total, pages: Math.ceil(count.rows[0].total / limit) });
+  } catch (e) { next(e); }
 });
 
 const journalLimiter = rateLimit({
@@ -450,100 +466,126 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
 
 app.get('/api/articles/:slug', async (req, res, next) => {
   try {
-    const article = await Article.findOne({ slug: req.params.slug, status: 'published' })
-      .select('+fullText')
-      .populate('issue')
-      .lean();
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract, a.full_text AS "fullText",
+             a.member_publication AS "memberPublication", a.published_at AS "publishedAt",
+             a.pdf_url AS "pdfUrl", a.doi, a.license, a.status,
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE to_jsonb(i) || jsonb_build_object(
+               '_id', i.id, 'issueNumber', i.issue_number, 'publishedAt', i.published_at,
+               'coverImageUrl', i.cover_image_url, 'pdfUrl', i.pdf_url
+             ) END AS issue,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       WHERE a.slug = $1 AND a.status = 'published' LIMIT 1`, [req.params.slug]);
+    const article = result.rows[0];
     if (!article) return res.status(404).json({ error: 'Article not found' });
     if (!article.memberPublication) delete article.fullText;
     res.json({ article });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/issues', async (req, res, next) => {
   try {
-    const filter = { status: 'published' };
-    if (req.query.magazine) filter.magazine = String(req.query.magazine).slice(0, 120);
-    const items = await Issue.find(filter).sort({ year: -1, volume: -1, issueNumber: -1 }).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    let where = "status = 'published'";
+    if (req.query.magazine) { values.push(String(req.query.magazine).slice(0, 120)); where += " AND magazine = $1"; }
+    const result = await query(`
+      SELECT id AS "_id", title, magazine, volume, issue_number AS "issueNumber", year,
+             published_at AS "publishedAt", cover_image_url AS "coverImageUrl",
+             pdf_url AS "pdfUrl", description, status, created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM issues WHERE ${where}
+       ORDER BY year DESC, volume DESC, issue_number DESC`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 // --- LIVE SCIENCE FEED, JOBS/EXAMS, JOURNALS, LIVE SESSIONS, VIDEOS, CONTESTS, COMMUNITY, NOTIFICATIONS ---
 app.get('/api/science-feed', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.category && req.query.category !== 'All') {
-      filter.category = String(req.query.category).slice(0, 100);
-    }
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ title: rx }, { summary: rx }, { publisher: rx }];
-    }
-    const items = await ScienceItem.find(filter).sort({ publishedAt: -1, _id: -1 }).limit(50).lean();
+    const values = [];
+    const where = [];
+    if (req.query.category && req.query.category !== 'All') { values.push(String(req.query.category).slice(0, 100)); where.push("category = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(title ILIKE $" + values.length + " OR summary ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + ")"); }
+    const clause = where.length ? "WHERE " + where.join(" AND ") : "";
+    const [items, counts, totals] = await Promise.all([
+      query(`SELECT id AS "_id", title, summary, category, publisher, source_url AS "sourceUrl",
+                    published_at AS "publishedAt", trending, is_sample_data AS "isSampleData",
+                    created_at AS "createdAt", updated_at AS "updatedAt"
+               FROM science_items ${clause} ORDER BY published_at DESC, id DESC LIMIT 50`, values),
+      query("SELECT category, COUNT(*)::int AS count FROM science_items GROUP BY category"),
+      query(`SELECT (SELECT COUNT(*)::int FROM science_items) AS feed,
+                    (SELECT COUNT(*)::int FROM articles WHERE status = 'published') AS articles,
+                    (SELECT COUNT(*)::int FROM journal_entries) AS journals`)
+    ]);
     const categories = ['Space & Astronomy', 'AI & Technology', 'Physics', 'Chemistry', 'Biology', 'Environment', 'Experiments', 'Research'];
-    const disciplineCounts = Object.fromEntries(
-      await Promise.all(categories.map(async (cat) => [cat, await ScienceItem.countDocuments({ category: cat })]))
-    );
-    const totalArticles = await Article.countDocuments({ status: 'published' });
-    const totalJournals = await JournalEntry.countDocuments();
-    res.json({
-      items,
-      stats: {
-        totalFeedItems: await ScienceItem.countDocuments(),
-        publishedArticles: totalArticles,
-        indexedJournals: totalJournals,
-        disciplineCounts,
-      },
-      externalFeedConfigured: Boolean(config.newsApiUrl),
-    });
-  } catch (e) {
-    next(e);
-  }
+    const countsByCategory = Object.fromEntries(categories.map((cat) => [cat, 0]));
+    for (const row of counts.rows) countsByCategory[row.category] = row.count;
+    res.json({ items: items.rows, stats: { totalFeedItems: totals.rows[0].feed, publishedArticles: totals.rows[0].articles, indexedJournals: totals.rows[0].journals, disciplineCounts: countsByCategory }, externalFeedConfigured: Boolean(config.newsApiUrl) });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/opportunities', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.type && req.query.type !== 'All') filter.type = String(req.query.type).slice(0, 100);
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ title: rx }, { organization: rx }, { eligibility: rx }, { location: rx }];
-    }
-    const items = await Opportunity.find(filter).sort({ deadline: 1, _id: -1 }).limit(100).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = [];
+    if (req.query.type && req.query.type !== 'All') { values.push(String(req.query.type).slice(0, 100)); where.push("type = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(title ILIKE $" + values.length + " OR organization ILIKE $" + values.length + " OR eligibility ILIKE $" + values.length + " OR location ILIKE $" + values.length + ")"); }
+    const result = await query(`
+      SELECT id AS "_id", title, organization, type, eligibility, deadline, location,
+             apply_url AS "applyUrl", summary, is_sample_data AS "isSampleData",
+             created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM opportunities ${where.length ? "WHERE " + where.join(" AND ") : ""}
+       ORDER BY deadline ASC, id DESC LIMIT 100`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/journals', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.scope && req.query.scope !== 'All') filter.scope = String(req.query.scope).slice(0, 100);
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ name: rx }, { publisher: rx }, { discipline: rx }];
-    }
-    const items = await JournalEntry.find(filter).sort({ name: 1 }).limit(100).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = [];
+    if (req.query.scope && req.query.scope !== 'All') { values.push(String(req.query.scope).slice(0, 100)); where.push("scope = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(name ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + " OR discipline ILIKE $" + values.length + ")"); }
+    const result = await query(`
+      SELECT id AS "_id", name, publisher, scope, discipline, issn,
+             access_type AS "accessType", url, description, created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM journal_entries ${where.length ? "WHERE " + where.join(" AND ") : ""}
+       ORDER BY name ASC LIMIT 100`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/live-sessions', async (_req, res, next) => {
   try {
-    const items = await LiveSession.find().sort({ scheduledAt: 1 }).limit(50).lean();
-    res.json({ items: items.map(({ registeredAttendees, ...session }) => ({ ...session, attendeeCount: registeredAttendees?.length || 0 })) });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT s.id AS "_id", s.title, s.speaker, s.session_type AS "sessionType",
+             s.scheduled_at AS "scheduledAt", s.stream_url AS "streamUrl",
+             s.recording_url AS "recordingUrl", s.description,
+             s.created_at AS "createdAt", s.updated_at AS "updatedAt",
+             COUNT(r.id)::int AS "attendeeCount"
+        FROM live_sessions s LEFT JOIN session_registrations r ON r.session_id = s.id
+       GROUP BY s.id ORDER BY s.scheduled_at ASC LIMIT 50`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) => {
   try {
@@ -562,14 +604,25 @@ app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) 
 
 app.get('/api/videos', async (req, res, next) => {
   try {
-    const filter = { moderationStatus: 'approved' };
-    if (req.query.category && req.query.category !== 'All') filter.category = String(req.query.category).slice(0, 100);
-    const items = await ShortVideo.find(filter).sort({ createdAt: -1 }).limit(60).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = ["v.moderation_status = 'approved'"];
+    if (req.query.category && req.query.category !== 'All') { values.push(String(req.query.category).slice(0, 100)); where.push("v.category = $" + values.length); }
+    const result = await query(`
+      SELECT v.id AS "_id", v.title, v.description, v.category, v.creator_id AS "creatorId",
+             v.creator_name AS "creatorName", v.creator_role AS "creatorRole", v.video_url AS "videoUrl",
+             v.storage_mode AS "storageMode", v.moderation_status AS "moderationStatus",
+             v.likes_count AS "likesCount", v.shares_count AS "sharesCount",
+             v.contest_id AS "contestId", v.votes_count AS "votesCount",
+             v.created_at AS "createdAt", v.updated_at AS "updatedAt",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM video_comments c WHERE c.video_id = v.id), '[]'::jsonb) AS comments
+        FROM videos v WHERE ${where.join(" AND ")}
+       ORDER BY v.created_at DESC LIMIT 60`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res, next) => {
   let saved = false;
@@ -847,13 +900,19 @@ app.post('/api/community/posts/:id/report', requireAuth, async (req, res, next) 
 
 app.get('/api/notifications', async (req, res, next) => {
   try {
-    const filter = req.query.role ? { audienceRole: { $in: ['all', String(req.query.role)] } } : {};
-    const items = await NotificationItem.find(filter).sort({ createdAt: -1 }).limit(30).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = req.query.role ? "(audience_role = 'all' OR audience_role = $1)" : "";
+    if (req.query.role) values.push(String(req.query.role));
+    const result = await query(`
+      SELECT id AS "_id", title, message, audience_role AS "audienceRole",
+             category, link_url AS "linkUrl", created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM notifications ${where ? "WHERE " + where : ""}
+       ORDER BY created_at DESC LIMIT 30`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 // --- ADMIN & SUPER ADMIN ENDPOINTS ---
 const staffRoles = ['admin', 'super_admin', 'editor'];
