@@ -1,38 +1,23 @@
-import mongoose from 'mongoose';
-import { config } from './src/config.js';
-import { Article, Issue } from './src/models.js';
+import { query, closeDatabase } from './src/db.js';
 
-await mongoose.connect(config.mongoUri);
-
-let issue = await Issue.findOne({ volume: 1, issueNumber: 1, year: 2026 });
-if (!issue) {
-  issue = await Issue.create({
-    title: 'Volume 1 Issue 1',
-    volume: 1,
-    issueNumber: 1,
-    year: 2026,
-    status: 'published',
-    description: 'Test issue',
-  });
-  console.log('issue created');
-}
-
-const slug = 'read-article-test-published';
-const exists = await Article.exists({ slug });
-if (!exists) {
-  await Article.create({
-    title: 'Read Article Test — Published',
-    slug,
-    abstract: 'This is a published test article used to verify the read-article detail page works end to end.',
-    authors: [{ name: 'Test Author', affiliation: 'Test Lab' }],
-    keywords: ['test', 'read-article'],
-    issue: issue._id,
-    status: 'published',
-    publishedAt: new Date(),
-    fullText: 'Full text of the published test article.',
-  });
-  console.log('published article created:', slug);
-} else {
-  console.log('published article already exists:', slug);
-}
-await mongoose.disconnect();
+try {
+  let issue = await query('SELECT id FROM issues WHERE volume=$1 AND issue_number=$2 AND year=$3 LIMIT 1',[1,1,2026]);
+  if (!issue.rowCount) {
+    issue = await query(`
+      INSERT INTO issues(title,volume,issue_number,year,status,description)
+      VALUES('Volume 1 Issue 1',1,1,2026,'published','Test issue')
+      RETURNING id`);
+    console.log('issue created');
+  }
+  const slug='read-article-test-published';
+  const exists=await query('SELECT id FROM articles WHERE slug=$1',[slug]);
+  if(!exists.rowCount){
+    const created=await query(`
+      INSERT INTO articles(title,slug,abstract,issue_id,status,published_at,full_text)
+      VALUES($1,$2,$3,$4,'published',NOW(),$5) RETURNING id`,
+      ['Read Article Test — Published',slug,'This is a published test article used to verify the read-article detail page works end to end.',issue.rows[0].id,'Full text of the published test article.']);
+    await query('INSERT INTO article_authors(article_id,name,affiliation,position) VALUES($1,$2,$3,0)',[created.rows[0].id,'Test Author','Test Lab']);
+    await query('INSERT INTO article_keywords(article_id,keyword,position) VALUES($1,$2,0),($1,$3,1) ON CONFLICT DO NOTHING',[created.rows[0].id,'test','read-article']);
+    console.log('published article created:',slug);
+  }else console.log('published article already exists:',slug);
+} finally { await closeDatabase(); }
