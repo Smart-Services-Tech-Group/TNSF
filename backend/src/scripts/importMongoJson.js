@@ -97,7 +97,7 @@ async function importArticles() {
     await pool.query('DELETE FROM article_authors WHERE article_id=$1',[id]);
     for(let i=0;i<array(d.authors).length;i++){const a=d.authors[i];await pool.query('INSERT INTO article_authors(article_id,name,affiliation,email,position,legacy_mongo_id) VALUES($1,$2,$3,$4,$5,$6)',[id,text(a.name,'Unknown'),text(a.affiliation),text(a.email),i,legacy(a)]);}
     await pool.query('DELETE FROM article_keywords WHERE article_id=$1',[id]);
-    for(const k of array(d.keywords))await pool.query('INSERT INTO article_keywords(article_id,keyword) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,text(k)]);
+    for(let i=0;i<array(d.keywords).length;i++)await pool.query('INSERT INTO article_keywords(article_id,keyword,position) VALUES($1,$2,$3) ON CONFLICT(article_id,keyword) DO UPDATE SET position=EXCLUDED.position',[id,text(d.keywords[i]),i]);
     await pool.query('DELETE FROM article_references WHERE article_id=$1',[id]);
     for(let i=0;i<array(d.references).length;i++)await pool.query('INSERT INTO article_references(article_id,reference_text,position) VALUES($1,$2,$3)',[id,text(d.references[i]),i]);
     imported++;
