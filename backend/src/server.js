@@ -403,7 +403,7 @@ app.get('/api/articles', async (req, res, next) => {
              COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
                        FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
              COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
-                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+                       FROM article_keywords k WHERE k.article_id = a.id ORDER BY k.position), '[]'::jsonb) AS keywords,
              COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
                        FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS "references"
         FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
@@ -1042,7 +1042,7 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
       await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
         [id, a.name, a.affiliation || '', a.email || '', i]);
     }
-    for (const keyword of d.keywords) await client.query('INSERT INTO article_keywords (article_id,keyword) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, keyword]);
+    for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ON CONFLICT (article_id,keyword) DO UPDATE SET position=EXCLUDED.position', [id, d.keywords[i], i]);
     for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [id, d.references[i], i]);
     await client.query('COMMIT');
     await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, d.title);
@@ -1094,7 +1094,7 @@ app.patch('/api/admin/articles/:id', requireAuth, requireRole(...staffRoles), mo
     }
     if (d.keywords !== undefined) {
       await client.query('DELETE FROM article_keywords WHERE article_id = $1', [req.params.id]);
-      for (const keyword of d.keywords) await client.query('INSERT INTO article_keywords (article_id,keyword) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, keyword]);
+      for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ON CONFLICT (article_id,keyword) DO UPDATE SET position=EXCLUDED.position', [req.params.id, d.keywords[i], i]);
     }
     if (d.references !== undefined) {
       await client.query('DELETE FROM article_references WHERE article_id = $1', [req.params.id]);
