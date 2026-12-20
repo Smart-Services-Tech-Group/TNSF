@@ -368,3 +368,6 @@ ALTER TABLE users ADD CONSTRAINT users_email_lowercase_check CHECK (email = lowe
 ALTER TABLE article_authors DROP CONSTRAINT IF EXISTS article_authors_affiliation_length_check;
 ALTER TABLE article_authors ADD CONSTRAINT article_authors_affiliation_length_check
   CHECK (affiliation IS NULL OR char_length(affiliation) <= 250);
+
+ALTER TABLE article_keywords ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS article_keywords_order_idx ON article_keywords(article_id, position);
