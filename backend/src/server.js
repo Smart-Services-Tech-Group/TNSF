@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import mongoose from 'mongoose';
+import { query, checkDatabaseConnection } from './db.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -145,14 +146,25 @@ app.get('/api', (_req, res) =>
   })
 );
 
-app.get('/api/health', (_req, res) =>
-  res.json({
-    status: 'ok',
+app.get('/api/health', async (_req, res) => {
+  let postgresConnected = false;
+  let database = null;
+  try {
+    const result = await checkDatabaseConnection();
+    postgresConnected = true;
+    database = result.database;
+  } catch (error) {
+    console.warn('[health] PostgreSQL check failed:', error.message);
+  }
+  res.status(postgresConnected ? 200 : 503).json({
+    status: postgresConnected ? 'ok' : 'degraded',
     service: 'tnsf-science-platform-api',
-    dbConnected: mongoose.connection.readyState === 1,
+    dbConnected: postgresConnected,
+    database,
+    legacyMongoConnected: mongoose.connection.readyState === 1,
     time: new Date().toISOString(),
-  })
-);
+  });
+});
 
 // --- AUTHENTICATION (6 roles, non-privileged public signup, forgot/reset, verification) ---
 const registerSchema = z.object({
