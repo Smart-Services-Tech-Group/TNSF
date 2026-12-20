@@ -1,10 +1,8 @@
 -- TNSF PostgreSQL schema foundation
--- PostgreSQL 16+. Additive: the existing MongoDB database is not modified.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   name VARCHAR(120) NOT NULL,
   email VARCHAR(254) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -34,7 +32,6 @@ CREATE TABLE IF NOT EXISTS user_research_areas (
 
 CREATE TABLE IF NOT EXISTS issues (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(240) NOT NULL,
   magazine VARCHAR(120) NOT NULL DEFAULT 'TNSF E-Journal',
   volume INTEGER NOT NULL CHECK (volume > 0),
@@ -52,7 +49,6 @@ CREATE TABLE IF NOT EXISTS issues (
 
 CREATE TABLE IF NOT EXISTS articles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   member_publication BOOLEAN NOT NULL DEFAULT FALSE,
   submission_key TEXT UNIQUE,
   title VARCHAR(300) NOT NULL,
@@ -97,7 +93,6 @@ CREATE TABLE IF NOT EXISTS article_references (
 
 CREATE TABLE IF NOT EXISTS community_posts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   submission_key TEXT UNIQUE,
   title VARCHAR(240) NOT NULL,
   body VARCHAR(8000) NOT NULL,
@@ -137,7 +132,6 @@ CREATE TABLE IF NOT EXISTS post_reports (
 
 CREATE TABLE IF NOT EXISTS science_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(300) NOT NULL,
   summary VARCHAR(3000) NOT NULL,
   category VARCHAR(64) NOT NULL DEFAULT 'Research',
@@ -153,7 +147,6 @@ CREATE INDEX IF NOT EXISTS science_items_feed_idx ON science_items(category, pub
 
 CREATE TABLE IF NOT EXISTS opportunities (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(260) NOT NULL,
   organization VARCHAR(200) NOT NULL,
   type VARCHAR(40) NOT NULL DEFAULT 'Government Exam',
@@ -170,7 +163,6 @@ CREATE INDEX IF NOT EXISTS opportunities_deadline_idx ON opportunities(deadline)
 
 CREATE TABLE IF NOT EXISTS journal_entries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   name VARCHAR(240) NOT NULL,
   publisher VARCHAR(200) NOT NULL,
   scope VARCHAR(32) NOT NULL DEFAULT 'Open-Access',
@@ -185,7 +177,6 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 
 CREATE TABLE IF NOT EXISTS live_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(240) NOT NULL,
   speaker VARCHAR(160) NOT NULL,
   session_type VARCHAR(32) NOT NULL DEFAULT 'Live Webinar',
@@ -208,7 +199,6 @@ CREATE INDEX IF NOT EXISTS session_registrations_session_idx ON session_registra
 
 CREATE TABLE IF NOT EXISTS contests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(220) NOT NULL,
   category VARCHAR(100) NOT NULL DEFAULT 'Science Experiments',
   rules VARCHAR(4000) NOT NULL,
@@ -220,7 +210,6 @@ CREATE TABLE IF NOT EXISTS contests (
 );
 CREATE TABLE IF NOT EXISTS videos (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   submission_key TEXT UNIQUE,
   title VARCHAR(200) NOT NULL,
   description VARCHAR(2000) NOT NULL DEFAULT '',
@@ -275,7 +264,6 @@ CREATE TABLE IF NOT EXISTS contest_votes (
 
 CREATE TABLE IF NOT EXISTS notifications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(200) NOT NULL,
   message VARCHAR(1500) NOT NULL,
   audience_role VARCHAR(60) NOT NULL DEFAULT 'all',
@@ -288,7 +276,6 @@ CREATE INDEX IF NOT EXISTS notifications_created_idx ON notifications(created_at
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
   actor_email TEXT NOT NULL DEFAULT 'system',
   actor_role VARCHAR(60) NOT NULL DEFAULT 'system',
@@ -316,7 +303,6 @@ CREATE TABLE IF NOT EXISTS quetext_scans (
 );
 CREATE INDEX IF NOT EXISTS quetext_scans_expiry_idx ON quetext_scans(expires_at);
 
--- Constraints mirroring the former Mongoose enum/length rules.
 ALTER TABLE science_items DROP CONSTRAINT IF EXISTS science_items_category_check;
 ALTER TABLE science_items ADD CONSTRAINT science_items_category_check
   CHECK (category IN ('Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research'));
@@ -342,21 +328,7 @@ ALTER TABLE article_references DROP CONSTRAINT IF EXISTS article_references_leng
 ALTER TABLE article_references ADD CONSTRAINT article_references_length_check
   CHECK (char_length(reference_text) <= 1000);
 
--- Preserve MongoDB subdocument ObjectIds when importing embedded arrays.
-ALTER TABLE article_authors ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS article_authors_legacy_id_uq ON article_authors(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
-ALTER TABLE post_comments ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS post_comments_legacy_id_uq ON post_comments(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
-ALTER TABLE post_reports ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS post_reports_legacy_id_uq ON post_reports(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
-ALTER TABLE video_comments ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS video_comments_legacy_id_uq ON video_comments(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
-ALTER TABLE video_reports ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS video_reports_legacy_id_uq ON video_reports(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
-ALTER TABLE session_registrations ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
-CREATE UNIQUE INDEX IF NOT EXISTS session_registrations_legacy_id_uq ON session_registrations(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
 
--- Match fields that had no maximum length in the original Mongoose models.
 ALTER TABLE notifications ALTER COLUMN audience_role TYPE TEXT;
 ALTER TABLE notifications ALTER COLUMN category TYPE TEXT;
 ALTER TABLE audit_logs ALTER COLUMN actor_role TYPE TEXT;
