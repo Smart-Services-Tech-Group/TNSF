@@ -1,37 +1,50 @@
-# TNSF PostgreSQL foundation
+# TNSF PostgreSQL database
 
-This is an additive SQL foundation for the existing TNSF application. It does **not** switch the Express API from Mongoose to PostgreSQL yet, and it does not modify or delete MongoDB data.
+PostgreSQL 16 is the only database used by TNSF. The Express API, authentication, admin tools, seed scripts, screening, and cached reports connect through the `pg` driver.
 
-## Included
-- `schema.sql`: normalized PostgreSQL schema for accounts, journal/issues/articles, community, science feed, opportunities, journal directory, live sessions, videos, contests, notifications, audit logs, revoked JWT sessions and Quetext scan tracking.
-- `docker-compose.yml`: standalone PostgreSQL 16 service with a named persistent volume and loopback-only port binding.
+## Files
 
-## Start a local PostgreSQL database
+- `schema.sql` — normalized relational schema, constraints, indexes, and relationships.
+- `docker-compose.yml` — PostgreSQL 16 with a persistent Docker volume.
+- `MIGRATION.md` — setup and upgrade instructions for PostgreSQL.
 
-1. Install Docker Compose.
-2. Set a strong password in your shell (do not commit it):
-   ```sh
-   export POSTGRES_PASSWORD='replace-with-a-long-random-secret'
-   docker compose -f database/postgres/docker-compose.yml up -d
-   ```
-3. Apply the schema:
-   ```sh
-   docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf < database/postgres/schema.sql
-   ```
-4. Verify:
-   ```sh
-   docker compose -f database/postgres/docker-compose.yml exec postgres psql -U tnsf -d tnsf -c "\\dt"
-   ```
+## Start PostgreSQL
 
-Connection string for a local host process:
-`postgresql://tnsf:<password>@localhost:5432/tnsf?schema=public`
+From the repository root in PowerShell:
 
-## Migration safety and next steps
+```powershell
+$secure = Read-Host "Enter a PostgreSQL password" -AsSecureString
+$env:POSTGRES_PASSWORD = [System.Net.NetworkCredential]::new("", $secure).Password
+docker compose -f database/postgres/docker-compose.yml up -d
+```
 
-- Keep the existing `MONGODB_URI`, MongoDB service and upload volume intact while validating PostgreSQL.
-- The `legacy_mongo_id` columns preserve the original Mongo ObjectId strings during a future import. The importer must maintain an ObjectId-to-UUID map and import parent records before dependents.
-- Export a tested MongoDB backup before any data import. Compare source/destination row counts and verify password hashes, user roles, publication state, nested comments/reports, registration data, votes, and audit history.
-- Do not copy MongoDB ObjectIds directly into UUID columns. Generate UUIDs and retain the old IDs in `legacy_mongo_id`.
-- Do not deploy the API against this database yet: `backend/src/server.js`, `models.js`, `middleware.js`, `config.js` and both seed scripts still use Mongoose. A safe API migration needs a separate implementation and endpoint-by-endpoint tests before cutover.
-- The schema intentionally normalizes arrays and embedded records into child tables. Review unique-vote and like identity rules against the production business rules before migrating those rows.
-- The schema is designed for repeatable local initialization; it uses `IF NOT EXISTS` and named indexes. For production lifecycle management, introduce versioned migration files and a migration runner before deployment.
+Apply the schema:
+
+```powershell
+Get-Content database/postgres/schema.sql -Raw | docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf
+```
+
+## Configure the backend
+
+Copy `backend/.env.example` to `backend/.env` and set `DATABASE_URL` to your PostgreSQL connection string. Also configure a strong `JWT_SECRET` and administrator credentials. Do not commit `.env`.
+
+For a local PostgreSQL server, the URL format is:
+
+```text
+postgresql://tnsf:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/tnsf
+```
+
+## Run and verify
+
+From `backend`:
+
+```powershell
+npm.cmd install
+npm.cmd run db:check
+node --test
+npm.cmd start
+```
+
+The API health endpoint is `http://localhost:8000/api/health`. Confirm that `dbConnected` is true.
+
+The database container uses a persistent volume named `tnsf_postgres_data`. Do not use `docker compose down -v` when you want to preserve database contents.

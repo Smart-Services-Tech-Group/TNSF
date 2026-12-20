@@ -1,7 +1,5 @@
-import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { config } from '../../src/config.js';
-import { User } from '../../src/models.js';
+import { query, closeDatabase } from '../../src/db.js';
 
 const email = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
 const password = process.env.ADMIN_PASSWORD || '';
@@ -13,13 +11,13 @@ if (!email || !password || password.length < 14) {
   process.exit(1);
 }
 
-await mongoose.connect(config.mongoUri);
-const existing = await User.findOne({ email });
-if (existing) {
-  console.log(`User already exists: ${email}; no changes made.`);
-} else {
-  const passwordHash = await bcrypt.hash(password, 12);
-  await User.create({ name, email, passwordHash, role, active: true, emailVerified: true, profileVerified: true });
-  console.log(`Administrator created: ${email} (${role})`);
-}
-await mongoose.disconnect();
+try {
+  const existing = await query('SELECT id FROM users WHERE email = $1 LIMIT 1', [email]);
+  if (existing.rowCount) console.log(`User already exists: ${email}; no changes made.`);
+  else {
+    const passwordHash = await bcrypt.hash(password, 12);
+    await query(`INSERT INTO users (name,email,password_hash,role,active,email_verified,profile_verified)
+      VALUES ($1,$2,$3,$4,TRUE,TRUE,TRUE)`, [name,email,passwordHash,role]);
+    console.log(`Administrator created: ${email} (${role})`);
+  }
+} finally { await closeDatabase(); }

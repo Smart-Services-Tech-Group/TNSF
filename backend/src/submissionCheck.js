@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { filterText } from './moderation.js';
-import { Article, CommunityPost, ShortVideo } from './models.js';
+import { query } from './db.js';
 
 function words(text) {
   return text.normalize('NFKC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) || [];
@@ -33,25 +33,63 @@ export function prepareCheck(fields, textFields) {
   };
 }
 
-// Read only visible sources and stop as soon as an overlap is found.
+const PAGE_SIZE = 100;
+const FIRST_UUID = '00000000-0000-0000-0000-000000000000';
+
+// Scan only content visible to readers. Keyset pagination keeps memory bounded.
+const collections = [
+  {
+    name: 'article',
+    sql: `SELECT id, title, abstract, full_text AS full_text, ARRAY[]::text[] AS comments
+      FROM articles
+      WHERE status = 'published' AND id > $1::uuid
+      ORDER BY id LIMIT $2`,
+    keys: ['title', 'abstract', 'full_text'],
+  },
+  {
+    name: 'community post',
+    sql: `SELECT p.id, p.title, p.body,
+        COALESCE((SELECT array_agg(c.body ORDER BY c.created_at)
+          FROM post_comments c WHERE c.post_id = p.id), ARRAY[]::text[]) AS comments
+      FROM community_posts p
+      WHERE p.moderation_status = 'approved' AND p.id > $1::uuid
+      ORDER BY p.id LIMIT $2`,
+    keys: ['title', 'body'],
+  },
+  {
+    name: 'video',
+    sql: `SELECT v.id, v.title, v.description,
+        COALESCE((SELECT array_agg(c.body ORDER BY c.created_at)
+          FROM video_comments c WHERE c.video_id = v.id), ARRAY[]::text[]) AS comments
+      FROM videos v
+      WHERE v.moderation_status = 'approved' AND v.id > $1::uuid
+      ORDER BY v.id LIMIT $2`,
+    keys: ['title', 'description'],
+  },
+];
+
+// Read published content in bounded batches and stop at the first exact phrase overlap.
 export async function checkSubmission(fields, textFields) {
   const check = prepareCheck(fields, textFields);
   if (check.error) return check.error;
-  const collections = [
-    [Article, { status: 'published' }, 'title abstract +fullText', ['title','abstract','fullText']],
-    [CommunityPost, { moderationStatus: 'approved' }, 'title body comments.body', ['title','body']],
-    [ShortVideo, { moderationStatus: 'approved' }, 'title description comments.body', ['title','description']],
-  ];
-  for (const [model, filter, projection, keys] of collections) {
-    const cursor = model.find(filter).select(projection).lean().cursor({ batchSize: 10 });
-    try {
-      for await (const item of cursor) {
-        if (keys.some(key => check.matches(item[key])) || item.comments?.some(c => check.matches(c.body))) {
+
+  for (const collection of collections) {
+    let lastId = FIRST_UUID;
+    while (true) {
+      const result = await query(collection.sql, [lastId, PAGE_SIZE]);
+      if (!result.rows.length) break;
+
+      for (const item of result.rows) {
+        if (
+          collection.keys.some(key => check.matches(item[key])) ||
+          item.comments?.some(comment => check.matches(comment))
+        ) {
           return 'Text overlaps with published content in “' + item.title + '”. Edit the matching text and submit again.';
         }
       }
-    } finally {
-      await cursor.close();
+
+      lastId = result.rows[result.rows.length - 1].id;
+      if (result.rows.length < PAGE_SIZE) break;
     }
   }
   return '';

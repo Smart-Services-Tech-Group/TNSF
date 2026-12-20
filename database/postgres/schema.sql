@@ -1,10 +1,8 @@
 -- TNSF PostgreSQL schema foundation
--- PostgreSQL 16+. Additive: the existing MongoDB database is not modified.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   name VARCHAR(120) NOT NULL,
   email VARCHAR(254) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -26,15 +24,14 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS users_role_idx ON users(role);
 CREATE INDEX IF NOT EXISTS users_active_idx ON users(active);
 CREATE TABLE IF NOT EXISTS user_research_areas (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   research_area VARCHAR(80) NOT NULL,
-  position INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (user_id, research_area)
+  position INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS issues (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(240) NOT NULL,
   magazine VARCHAR(120) NOT NULL DEFAULT 'TNSF E-Journal',
   volume INTEGER NOT NULL CHECK (volume > 0),
@@ -52,7 +49,6 @@ CREATE TABLE IF NOT EXISTS issues (
 
 CREATE TABLE IF NOT EXISTS articles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   member_publication BOOLEAN NOT NULL DEFAULT FALSE,
   submission_key TEXT UNIQUE,
   title VARCHAR(300) NOT NULL,
@@ -83,9 +79,10 @@ CREATE TABLE IF NOT EXISTS article_authors (
 );
 CREATE INDEX IF NOT EXISTS article_authors_article_idx ON article_authors(article_id, position);
 CREATE TABLE IF NOT EXISTS article_keywords (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   article_id UUID NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
   keyword VARCHAR(80) NOT NULL,
-  PRIMARY KEY(article_id, keyword)
+  position INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS article_references (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -96,7 +93,6 @@ CREATE TABLE IF NOT EXISTS article_references (
 
 CREATE TABLE IF NOT EXISTS community_posts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   submission_key TEXT UNIQUE,
   title VARCHAR(240) NOT NULL,
   body VARCHAR(8000) NOT NULL,
@@ -136,7 +132,6 @@ CREATE TABLE IF NOT EXISTS post_reports (
 
 CREATE TABLE IF NOT EXISTS science_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(300) NOT NULL,
   summary VARCHAR(3000) NOT NULL,
   category VARCHAR(64) NOT NULL DEFAULT 'Research',
@@ -152,7 +147,6 @@ CREATE INDEX IF NOT EXISTS science_items_feed_idx ON science_items(category, pub
 
 CREATE TABLE IF NOT EXISTS opportunities (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(260) NOT NULL,
   organization VARCHAR(200) NOT NULL,
   type VARCHAR(40) NOT NULL DEFAULT 'Government Exam',
@@ -169,7 +163,6 @@ CREATE INDEX IF NOT EXISTS opportunities_deadline_idx ON opportunities(deadline)
 
 CREATE TABLE IF NOT EXISTS journal_entries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   name VARCHAR(240) NOT NULL,
   publisher VARCHAR(200) NOT NULL,
   scope VARCHAR(32) NOT NULL DEFAULT 'Open-Access',
@@ -184,7 +177,6 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 
 CREATE TABLE IF NOT EXISTS live_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(240) NOT NULL,
   speaker VARCHAR(160) NOT NULL,
   session_type VARCHAR(32) NOT NULL DEFAULT 'Live Webinar',
@@ -207,7 +199,6 @@ CREATE INDEX IF NOT EXISTS session_registrations_session_idx ON session_registra
 
 CREATE TABLE IF NOT EXISTS contests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(220) NOT NULL,
   category VARCHAR(100) NOT NULL DEFAULT 'Science Experiments',
   rules VARCHAR(4000) NOT NULL,
@@ -219,7 +210,6 @@ CREATE TABLE IF NOT EXISTS contests (
 );
 CREATE TABLE IF NOT EXISTS videos (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   submission_key TEXT UNIQUE,
   title VARCHAR(200) NOT NULL,
   description VARCHAR(2000) NOT NULL DEFAULT '',
@@ -274,7 +264,6 @@ CREATE TABLE IF NOT EXISTS contest_votes (
 
 CREATE TABLE IF NOT EXISTS notifications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   title VARCHAR(200) NOT NULL,
   message VARCHAR(1500) NOT NULL,
   audience_role VARCHAR(60) NOT NULL DEFAULT 'all',
@@ -287,7 +276,6 @@ CREATE INDEX IF NOT EXISTS notifications_created_idx ON notifications(created_at
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  legacy_mongo_id VARCHAR(24) UNIQUE,
   actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
   actor_email TEXT NOT NULL DEFAULT 'system',
   actor_role VARCHAR(60) NOT NULL DEFAULT 'system',
@@ -314,3 +302,54 @@ CREATE TABLE IF NOT EXISTS quetext_scans (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS quetext_scans_expiry_idx ON quetext_scans(expires_at);
+
+ALTER TABLE science_items DROP CONSTRAINT IF EXISTS science_items_category_check;
+ALTER TABLE science_items ADD CONSTRAINT science_items_category_check
+  CHECK (category IN ('Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research'));
+ALTER TABLE opportunities DROP CONSTRAINT IF EXISTS opportunities_type_check;
+ALTER TABLE opportunities ADD CONSTRAINT opportunities_type_check
+  CHECK (type IN ('Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam'));
+ALTER TABLE journal_entries DROP CONSTRAINT IF EXISTS journal_entries_scope_check;
+ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_scope_check
+  CHECK (scope IN ('Indian','International','Open-Access','Research Report','Educational Resource'));
+ALTER TABLE live_sessions DROP CONSTRAINT IF EXISTS live_sessions_session_type_check;
+ALTER TABLE live_sessions ADD CONSTRAINT live_sessions_session_type_check
+  CHECK (session_type IN ('Live Webinar','Science Seminar','Online Class','Recorded Session'));
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_full_text_length_check;
+ALTER TABLE articles ADD CONSTRAINT articles_full_text_length_check
+  CHECK (full_text IS NULL OR char_length(full_text) <= 1000000);
+ALTER TABLE article_authors DROP CONSTRAINT IF EXISTS article_authors_name_length_check;
+ALTER TABLE article_authors ADD CONSTRAINT article_authors_name_length_check
+  CHECK (char_length(name) BETWEEN 2 AND 120);
+ALTER TABLE article_keywords DROP CONSTRAINT IF EXISTS article_keywords_length_check;
+ALTER TABLE article_keywords ADD CONSTRAINT article_keywords_length_check
+  CHECK (char_length(keyword) BETWEEN 1 AND 80);
+ALTER TABLE article_references DROP CONSTRAINT IF EXISTS article_references_length_check;
+ALTER TABLE article_references ADD CONSTRAINT article_references_length_check
+  CHECK (char_length(reference_text) <= 1000);
+
+
+ALTER TABLE notifications ALTER COLUMN audience_role TYPE TEXT;
+ALTER TABLE notifications ALTER COLUMN category TYPE TEXT;
+ALTER TABLE audit_logs ALTER COLUMN actor_role TYPE TEXT;
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_slug_length_check;
+ALTER TABLE articles ADD CONSTRAINT articles_slug_length_check CHECK (char_length(slug) <= 180);
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_slug_lowercase_check;
+ALTER TABLE articles ADD CONSTRAINT articles_slug_lowercase_check CHECK (slug = lower(slug));
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_lowercase_check;
+ALTER TABLE users ADD CONSTRAINT users_email_lowercase_check CHECK (email = lower(email));
+ALTER TABLE article_authors DROP CONSTRAINT IF EXISTS article_authors_affiliation_length_check;
+ALTER TABLE article_authors ADD CONSTRAINT article_authors_affiliation_length_check
+  CHECK (affiliation IS NULL OR char_length(affiliation) <= 250);
+
+ALTER TABLE article_keywords ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE article_keywords DROP CONSTRAINT IF EXISTS article_keywords_pkey;
+ALTER TABLE article_keywords ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
+ALTER TABLE article_keywords ALTER COLUMN id SET NOT NULL;
+ALTER TABLE article_keywords ADD CONSTRAINT article_keywords_pkey PRIMARY KEY (id);
+CREATE INDEX IF NOT EXISTS article_keywords_order_idx ON article_keywords(article_id, position);
+ALTER TABLE user_research_areas DROP CONSTRAINT IF EXISTS user_research_areas_pkey;
+ALTER TABLE user_research_areas ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
+ALTER TABLE user_research_areas ALTER COLUMN id SET NOT NULL;
+ALTER TABLE user_research_areas ADD CONSTRAINT user_research_areas_pkey PRIMARY KEY (id);
+CREATE INDEX IF NOT EXISTS user_research_areas_order_idx ON user_research_areas(user_id, position);

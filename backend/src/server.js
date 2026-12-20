@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import mongoose from 'mongoose';
+import { pool, query, checkDatabaseConnection, closeDatabase } from './db.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -11,23 +11,7 @@ import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from './config.js';
-import {
-  ACCOUNT_ROLES,
-  Article,
-  AuditLog,
-  CommunityPost,
-  Contest,
-  Issue,
-  JournalEntry,
-  LiveSession,
-  NotificationItem,
-  Opportunity,
-  PUBLIC_REGISTRATION_ROLES,
-  ScienceItem,
-  RevokedSession,
-  ShortVideo,
-  User,
-} from './models.js';
+import { ACCOUNT_ROLES, PUBLIC_REGISTRATION_ROLES } from './models.js';
 import { recordAudit, requireAuth, requireRole } from './middleware.js';
 import { createScreening } from './screening.js';
 import { scanQuetext } from './quetext.js';
@@ -145,14 +129,24 @@ app.get('/api', (_req, res) =>
   })
 );
 
-app.get('/api/health', (_req, res) =>
-  res.json({
-    status: 'ok',
+app.get('/api/health', async (_req, res) => {
+  let postgresConnected = false;
+  let database = null;
+  try {
+    const result = await checkDatabaseConnection();
+    postgresConnected = true;
+    database = result.database;
+  } catch (error) {
+    console.warn('[health] PostgreSQL check failed:', error.message);
+  }
+  res.status(postgresConnected ? 200 : 503).json({
+    status: postgresConnected ? 'ok' : 'degraded',
     service: 'tnsf-science-platform-api',
-    dbConnected: mongoose.connection.readyState === 1,
+    dbConnected: postgresConnected,
+    database,
     time: new Date().toISOString(),
-  })
-);
+  });
+});
 
 // --- AUTHENTICATION (6 roles, non-privileged public signup, forgot/reset, verification) ---
 const registerSchema = z.object({
@@ -166,54 +160,48 @@ const registerSchema = z.object({
   bio: z.string().max(1000).optional().default(''),
 });
 
+const userSelect = `
+  id AS "_id", name, email, role, active,
+  email_verified AS "emailVerified",
+  profile_verified AS "profileVerified",
+  institution, district, bio, qualifications,
+  last_login_at AS "lastLoginAt",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt"
+`;
+
 app.post('/api/auth/register', moderateFields(['bio']), async (req, res, next) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid registration details', details: parsed.error.issues });
-    }
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid registration details', details: parsed.error.issues });
     const email = parsed.data.email.toLowerCase();
-    if (await User.exists({ email })) {
-      return res.status(409).json({ error: 'An account with this email already exists' });
-    }
-    // Strictly enforce non-privileged role on public registration
     const safeRole = PUBLIC_REGISTRATION_ROLES.includes(parsed.data.role) ? parsed.data.role : 'student';
     const rawVerifyToken = crypto.randomBytes(24).toString('hex');
     const verifyHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-
-    const user = await User.create({
-      name: parsed.data.name,
-      email,
-      passwordHash,
-      role: safeRole,
-      active: true,
-      emailVerified: false,
-      emailVerificationTokenHash: verifyHash,
-      profileVerified: false,
-      institution: parsed.data.institution,
-      district: parsed.data.district,
-      qualifications: parsed.data.qualifications,
-      bio: parsed.data.bio,
-    });
-
+    const result = await query(
+      `INSERT INTO users
+        (name, email, password_hash, role, active, email_verified,
+         email_verification_token_hash, profile_verified, institution, district,
+         qualifications, bio)
+       VALUES ($1,$2,$3,$4,TRUE,FALSE,$5,FALSE,$6,$7,$8,$9)
+       RETURNING ${userSelect}`,
+      [parsed.data.name, email, passwordHash, safeRole, verifyHash, parsed.data.institution,
+       parsed.data.district, parsed.data.qualifications, parsed.data.bio],
+    );
+    const user = result.rows[0];
     await recordAudit(req, 'USER_REGISTERED', 'User', user._id, `Registered ${email} as ${safeRole}`);
-    const token = signToken(user);
     res.status(201).json({
-      token,
+      token: signToken(user),
       user: {
-        id: String(user._id),
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        emailVerified: user.emailVerified,
-        profileVerified: user.profileVerified,
-        institution: user.institution,
-        district: user.district,
+        id: String(user._id), name: user.name, email: user.email, role: user.role,
+        emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        institution: user.institution, district: user.district,
       },
       verificationTokenPreview: config.nodeEnv !== 'production' ? rawVerifyToken : undefined,
     });
   } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'An account with this email already exists' });
     next(e);
   }
 });
@@ -223,136 +211,162 @@ app.post('/api/auth/verify-email', async (req, res, next) => {
     const rawToken = String(req.body?.token || '').trim();
     if (!rawToken) return res.status(400).json({ error: 'Verification token is required' });
     const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const user = await User.findOne({ emailVerificationTokenHash: hash });
-    if (!user) return res.status(400).json({ error: 'Invalid or expired verification token' });
-    user.emailVerified = true;
-    user.emailVerificationTokenHash = undefined;
-    await user.save();
+    const result = await query(
+      `UPDATE users SET email_verified = TRUE, email_verification_token_hash = NULL,
+         updated_at = NOW()
+       WHERE email_verification_token_hash = $1 RETURNING id`,
+      [hash],
+    );
+    if (!result.rowCount) return res.status(400).json({ error: 'Invalid or expired verification token' });
     res.json({ verified: true, message: 'Email address verified.' });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/login', async (req, res, next) => {
   try {
     const parsed = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid email and password are required' });
-    const user = await User.findOne({ email: parsed.data.email.toLowerCase() });
+    const result = await query(`SELECT ${userSelect}, password_hash AS "passwordHash"
+      FROM users WHERE email = $1 LIMIT 1`, [parsed.data.email.toLowerCase()]);
+    const user = result.rows[0];
     if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    if (!user.active) {
-      return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
-    }
+    if (!user.active) return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
+    await query('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user._id]);
+    delete user.passwordHash;
     user.lastLoginAt = new Date();
-    await user.save();
-    const token = signToken(user);
     res.json({
-      token,
+      token: signToken(user),
       user: {
-        id: String(user._id),
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        emailVerified: user.emailVerified,
-        profileVerified: user.profileVerified,
-        institution: user.institution,
-        district: user.district,
-        bio: user.bio,
+        id: String(user._id), name: user.name, email: user.email, role: user.role,
+        emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        institution: user.institution, district: user.district, bio: user.bio,
       },
     });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/logout', requireAuth, async (req, res, next) => {
   try {
-    await RevokedSession.updateOne({ _id: req.sessionDigest }, { $set: { expiresAt: req.sessionExpiresAt } }, { upsert: true });
+    await query(
+      `INSERT INTO revoked_sessions (session_digest, expires_at)
+       VALUES ($1, $2) ON CONFLICT (session_digest)
+       DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+      [req.sessionDigest, req.sessionExpiresAt],
+    );
     await recordAudit(req, 'USER_LOGOUT', 'User', req.user._id, 'Session ended');
     res.json({ loggedOut: true });
-  } catch (error) {
-    next(error);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res, next) => {
   try {
-    const fullUser = await User.findById(req.user._id).select(
-      '_id name email role active emailVerified profileVerified institution district bio qualifications researchAreas lastLoginAt createdAt'
+    const result = await query(`SELECT ${userSelect} FROM users WHERE id = $1 LIMIT 1`, [req.user._id]);
+    const user = result.rows[0];
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const areas = await query(
+      'SELECT research_area FROM user_research_areas WHERE user_id = $1 ORDER BY position, research_area',
+      [req.user._id],
     );
-    res.json({ user: fullUser });
-  } catch (e) {
-    next(e);
-  }
+    user.researchAreas = areas.rows.map((row) => row.research_area);
+    res.json({ user });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/auth/me', requireAuth, moderateFields(['bio']), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(2).max(120).optional(),
-        institution: z.string().max(200).optional(),
-        district: z.string().max(120).optional(),
-        bio: z.string().max(1000).optional(),
-        qualifications: z.string().max(500).optional(),
-        researchAreas: z.array(z.string().trim().max(80)).max(15).optional(),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(120).optional(),
+      institution: z.string().max(200).optional(),
+      district: z.string().max(120).optional(),
+      bio: z.string().max(1000).optional(),
+      qualifications: z.string().max(500).optional(),
+      researchAreas: z.array(z.string().trim().min(1).max(80)).max(15).optional(),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid profile update', details: parsed.error.issues });
-    const updated = await User.findByIdAndUpdate(req.user._id, parsed.data, { new: true }).select(
-      '_id name email role active emailVerified profileVerified institution district bio qualifications researchAreas'
+    const fields = {
+      name: 'name', institution: 'institution', district: 'district',
+      bio: 'bio', qualifications: 'qualifications',
+    };
+    const assignments = [];
+    const values = [];
+    for (const [key, column] of Object.entries(fields)) {
+      if (parsed.data[key] !== undefined) {
+        values.push(parsed.data[key]);
+        assignments.push(column + ' = $' + values.length);
+      }
+    }
+    if (assignments.length) {
+      values.push(req.user._id);
+      await query(
+        'UPDATE users SET ' + assignments.join(', ') + ', updated_at = NOW() WHERE id = $' + values.length,
+        values,
+      );
+    }
+    if (parsed.data.researchAreas !== undefined) {
+      const client = await (await import('./db.js')).pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM user_research_areas WHERE user_id = $1', [req.user._id]);
+        for (let i = 0; i < parsed.data.researchAreas.length; i++) {
+          await client.query(
+            'INSERT INTO user_research_areas (user_id, research_area, position) VALUES ($1,$2,$3)',
+            [req.user._id, parsed.data.researchAreas[i], i],
+          );
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally { client.release(); }
+    }
+    const result = await query(`SELECT ${userSelect} FROM users WHERE id = $1`, [req.user._id]);
+    const areas = await query(
+      'SELECT research_area FROM user_research_areas WHERE user_id = $1 ORDER BY position, research_area',
+      [req.user._id],
     );
-    res.json({ user: updated });
-  } catch (e) {
-    next(e);
-  }
+    res.json({ user: { ...result.rows[0], researchAreas: areas.rows.map((row) => row.research_area) } });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/forgot-password', async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').toLowerCase().trim();
     if (!email) return res.status(400).json({ error: 'Email is required' });
-    const user = await User.findOne({ email });
-    let resetTokenPreview;
-    if (user) {
-      const rawReset = crypto.randomBytes(24).toString('hex');
-      user.resetPasswordTokenHash = crypto.createHash('sha256').update(rawReset).digest('hex');
-      user.resetPasswordExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
-      await user.save();
-      if (config.nodeEnv !== 'production') resetTokenPreview = rawReset;
-    }
+    const rawReset = crypto.randomBytes(24).toString('hex');
+    const hash = crypto.createHash('sha256').update(rawReset).digest('hex');
+    const result = await query(
+      `UPDATE users SET reset_password_token_hash = $1,
+         reset_password_expires_at = NOW() + INTERVAL '1 hour', updated_at = NOW()
+       WHERE email = $2 RETURNING id`,
+      [hash, email],
+    );
     res.json({
       message: 'If an account exists for that email, password reset instructions have been issued.',
-      resetTokenPreview,
+      resetTokenPreview: result.rowCount && config.nodeEnv !== 'production' ? rawReset : undefined,
     });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/reset-password', async (req, res, next) => {
   try {
-    const parsed = z
-      .object({ token: z.string().min(8), newPassword: z.string().min(8).max(200) })
-      .safeParse(req.body);
+    const parsed = z.object({ token: z.string().min(8), newPassword: z.string().min(8).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid reset token and new password (8+ chars) required' });
     const hash = crypto.createHash('sha256').update(parsed.data.token.trim()).digest('hex');
-    const user = await User.findOne({
-      resetPasswordTokenHash: hash,
-      resetPasswordExpiresAt: { $gt: new Date() },
-    }).select('+resetPasswordTokenHash +resetPasswordExpiresAt');
+    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
+    const result = await query(
+      `UPDATE users SET password_hash = $1, reset_password_token_hash = NULL,
+         reset_password_expires_at = NULL, updated_at = NOW()
+       WHERE reset_password_token_hash = $2 AND reset_password_expires_at > NOW()
+       RETURNING id AS "_id", email`,
+      [passwordHash, hash],
+    );
+    const user = result.rows[0];
     if (!user) return res.status(400).json({ error: 'Invalid or expired reset token' });
-    user.passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
-    user.resetPasswordTokenHash = undefined;
-    user.resetPasswordExpiresAt = undefined;
-    await user.save();
     await recordAudit(req, 'PASSWORD_RESET', 'User', user._id, `Reset password for ${user.email}`);
     res.json({ reset: true, message: 'Password updated. You can now sign in.' });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 // --- PUBLIC ARTICLES & ISSUES ---
@@ -360,28 +374,44 @@ app.get('/api/articles', async (req, res, next) => {
   try {
     const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1));
     const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 12));
-    const filter = { status: 'published' };
-    if (req.query.q) filter.$text = { $search: String(req.query.q).slice(0, 100) };
-    if (req.query.category) filter.category = String(req.query.category).slice(0, 100);
-    if (req.query.year && /^\d{4}$/.test(String(req.query.year))) {
-      const start = new Date(`${req.query.year}-01-01T00:00:00Z`);
-      const end = new Date(`${Number(req.query.year) + 1}-01-01T00:00:00Z`);
-      filter.publishedAt = { $gte: start, $lt: end };
+    const values = [];
+    const where = ["a.status = 'published'"];
+    if (req.query.q) {
+      values.push(String(req.query.q).slice(0, 100));
+      where.push("to_tsvector('english', coalesce(a.title,'') || ' ' || coalesce(a.abstract,'')) @@ plainto_tsquery('english', $" + values.length + ")");
     }
-    const [items, total] = await Promise.all([
-      Article.find(filter)
-        .select('-fullText')
-        .populate({ path: 'issue', select: 'title magazine volume issueNumber year' })
-        .sort({ publishedAt: -1, _id: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
-      Article.countDocuments(filter),
-    ]);
-    res.json({ items, page, limit, total, pages: Math.ceil(total / limit) });
-  } catch (e) {
-    next(e);
-  }
+    if (req.query.category) {
+      values.push(String(req.query.category).slice(0, 100));
+      where.push("a.category = $" + values.length);
+    }
+    if (req.query.year && String(req.query.year).length === 4 && Number.isInteger(Number(req.query.year))) {
+      values.push(Number(req.query.year));
+      where.push("EXTRACT(YEAR FROM a.published_at) = $" + values.length);
+    }
+    const whereSql = where.join(' AND ');
+    const count = await query("SELECT COUNT(*)::int AS total FROM articles a WHERE " + whereSql, values);
+    values.push(limit, (page - 1) * limit);
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract,
+             a.member_publication AS "memberPublication", a.published_at AS "publishedAt",
+             a.pdf_url AS "pdfUrl", a.doi, a.license, a.status,
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE jsonb_build_object(
+               '_id', i.id, 'title', i.title, 'magazine', i.magazine,
+               'volume', i.volume, 'issueNumber', i.issue_number, 'year', i.year
+             ) END AS issue,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id ORDER BY k.position), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS "references"
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       WHERE ${whereSql}
+       ORDER BY a.published_at DESC NULLS LAST, a.id DESC
+       LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+    res.json({ items: result.rows, page, limit, total: count.rows[0].total, pages: Math.ceil(count.rows[0].total / limit) });
+  } catch (e) { next(e); }
 });
 
 const journalLimiter = rateLimit({
@@ -408,122 +438,156 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
       sourceUrl: report.url,
     });
     if (report.status !== 'clear') return res.status(503).json({ error: 'Quetext check unavailable. Publication is on hold. Check the account key or word quota and retry.' });
-    const article = await Article.create({
-      ...data, slug: 'journal-' + crypto.randomUUID(), status: 'published', memberPublication: true,
-      publishedAt: new Date(), createdBy: req.user._id, authors: [{ name: memberName(req) }],
-      submissionKey: contentKey(data.fullText),
-    });
-    res.status(201).json({ slug: article.slug, message: 'Journal article published.' });
+    const slug = 'journal-' + crypto.randomUUID();
+    const created = await query(`
+      WITH inserted AS (
+        INSERT INTO articles
+          (title, slug, category, abstract, full_text, status, member_publication,
+           published_at, created_by, submission_key)
+        VALUES ($1, $2, 'Science', $3, $4, 'published', TRUE, NOW(), $5, $6)
+        RETURNING id, slug
+      )
+      INSERT INTO article_authors (article_id, name, position)
+      SELECT id, $7, 0 FROM inserted
+      RETURNING article_id, (SELECT slug FROM inserted) AS slug`,
+      [data.title, slug, data.abstract, data.fullText, req.user._id, contentKey(data.fullText), memberName(req)]);
+    res.status(201).json({ slug: created.rows[0].slug, message: 'Journal article published.' });
   } catch (error) { next(error); }
 });
 
 app.get('/api/articles/:slug', async (req, res, next) => {
   try {
-    const article = await Article.findOne({ slug: req.params.slug, status: 'published' })
-      .select('+fullText')
-      .populate('issue')
-      .lean();
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract, a.full_text AS "fullText",
+             a.member_publication AS "memberPublication", a.published_at AS "publishedAt",
+             a.pdf_url AS "pdfUrl", a.doi, a.license, a.status,
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE to_jsonb(i) || jsonb_build_object(
+               '_id', i.id, 'issueNumber', i.issue_number, 'publishedAt', i.published_at,
+               'coverImageUrl', i.cover_image_url, 'pdfUrl', i.pdf_url
+             ) END AS issue,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS "references"
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       WHERE a.slug = $1 AND a.status = 'published' LIMIT 1`, [req.params.slug]);
+    const article = result.rows[0];
     if (!article) return res.status(404).json({ error: 'Article not found' });
     if (!article.memberPublication) delete article.fullText;
     res.json({ article });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/issues', async (req, res, next) => {
   try {
-    const filter = { status: 'published' };
-    if (req.query.magazine) filter.magazine = String(req.query.magazine).slice(0, 120);
-    const items = await Issue.find(filter).sort({ year: -1, volume: -1, issueNumber: -1 }).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    let where = "status = 'published'";
+    if (req.query.magazine) { values.push(String(req.query.magazine).slice(0, 120)); where += " AND magazine = $1"; }
+    const result = await query(`
+      SELECT id AS "_id", title, magazine, volume, issue_number AS "issueNumber", year,
+             published_at AS "publishedAt", cover_image_url AS "coverImageUrl",
+             pdf_url AS "pdfUrl", description, status, created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM issues WHERE ${where}
+       ORDER BY year DESC, volume DESC, issue_number DESC`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 // --- LIVE SCIENCE FEED, JOBS/EXAMS, JOURNALS, LIVE SESSIONS, VIDEOS, CONTESTS, COMMUNITY, NOTIFICATIONS ---
 app.get('/api/science-feed', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.category && req.query.category !== 'All') {
-      filter.category = String(req.query.category).slice(0, 100);
-    }
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ title: rx }, { summary: rx }, { publisher: rx }];
-    }
-    const items = await ScienceItem.find(filter).sort({ publishedAt: -1, _id: -1 }).limit(50).lean();
+    const values = [];
+    const where = [];
+    if (req.query.category && req.query.category !== 'All') { values.push(String(req.query.category).slice(0, 100)); where.push("category = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(title ILIKE $" + values.length + " OR summary ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + ")"); }
+    const clause = where.length ? "WHERE " + where.join(" AND ") : "";
+    const [items, counts, totals] = await Promise.all([
+      query(`SELECT id AS "_id", title, summary, category, publisher, source_url AS "sourceUrl",
+                    published_at AS "publishedAt", trending, is_sample_data AS "isSampleData",
+                    created_at AS "createdAt", updated_at AS "updatedAt"
+               FROM science_items ${clause} ORDER BY published_at DESC, id DESC LIMIT 50`, values),
+      query("SELECT category, COUNT(*)::int AS count FROM science_items GROUP BY category"),
+      query(`SELECT (SELECT COUNT(*)::int FROM science_items) AS feed,
+                    (SELECT COUNT(*)::int FROM articles WHERE status = 'published') AS articles,
+                    (SELECT COUNT(*)::int FROM journal_entries) AS journals`)
+    ]);
     const categories = ['Space & Astronomy', 'AI & Technology', 'Physics', 'Chemistry', 'Biology', 'Environment', 'Experiments', 'Research'];
-    const disciplineCounts = Object.fromEntries(
-      await Promise.all(categories.map(async (cat) => [cat, await ScienceItem.countDocuments({ category: cat })]))
-    );
-    const totalArticles = await Article.countDocuments({ status: 'published' });
-    const totalJournals = await JournalEntry.countDocuments();
-    res.json({
-      items,
-      stats: {
-        totalFeedItems: await ScienceItem.countDocuments(),
-        publishedArticles: totalArticles,
-        indexedJournals: totalJournals,
-        disciplineCounts,
-      },
-      externalFeedConfigured: Boolean(config.newsApiUrl),
-    });
-  } catch (e) {
-    next(e);
-  }
+    const countsByCategory = Object.fromEntries(categories.map((cat) => [cat, 0]));
+    for (const row of counts.rows) countsByCategory[row.category] = row.count;
+    res.json({ items: items.rows, stats: { totalFeedItems: totals.rows[0].feed, publishedArticles: totals.rows[0].articles, indexedJournals: totals.rows[0].journals, disciplineCounts: countsByCategory }, externalFeedConfigured: Boolean(config.newsApiUrl) });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/opportunities', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.type && req.query.type !== 'All') filter.type = String(req.query.type).slice(0, 100);
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ title: rx }, { organization: rx }, { eligibility: rx }, { location: rx }];
-    }
-    const items = await Opportunity.find(filter).sort({ deadline: 1, _id: -1 }).limit(100).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = [];
+    if (req.query.type && req.query.type !== 'All') { values.push(String(req.query.type).slice(0, 100)); where.push("type = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(title ILIKE $" + values.length + " OR organization ILIKE $" + values.length + " OR eligibility ILIKE $" + values.length + " OR location ILIKE $" + values.length + ")"); }
+    const result = await query(`
+      SELECT id AS "_id", title, organization, type, eligibility, deadline, location,
+             apply_url AS "applyUrl", summary, is_sample_data AS "isSampleData",
+             created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM opportunities ${where.length ? "WHERE " + where.join(" AND ") : ""}
+       ORDER BY deadline ASC, id DESC LIMIT 100`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/journals', async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.scope && req.query.scope !== 'All') filter.scope = String(req.query.scope).slice(0, 100);
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ name: rx }, { publisher: rx }, { discipline: rx }];
-    }
-    const items = await JournalEntry.find(filter).sort({ name: 1 }).limit(100).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = [];
+    if (req.query.scope && req.query.scope !== 'All') { values.push(String(req.query.scope).slice(0, 100)); where.push("scope = $" + values.length); }
+    if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(name ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + " OR discipline ILIKE $" + values.length + ")"); }
+    const result = await query(`
+      SELECT id AS "_id", name, publisher, scope, discipline, issn,
+             access_type AS "accessType", url, description, created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM journal_entries ${where.length ? "WHERE " + where.join(" AND ") : ""}
+       ORDER BY name ASC LIMIT 100`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.get('/api/live-sessions', async (_req, res, next) => {
   try {
-    const items = await LiveSession.find().sort({ scheduledAt: 1 }).limit(50).lean();
-    res.json({ items: items.map(({ registeredAttendees, ...session }) => ({ ...session, attendeeCount: registeredAttendees?.length || 0 })) });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT s.id AS "_id", s.title, s.speaker, s.session_type AS "sessionType",
+             s.scheduled_at AS "scheduledAt", s.stream_url AS "streamUrl",
+             s.recording_url AS "recordingUrl", s.description,
+             s.created_at AS "createdAt", s.updated_at AS "updatedAt",
+             COUNT(r.id)::int AS "attendeeCount"
+        FROM live_sessions s LEFT JOIN session_registrations r ON r.session_id = s.id
+       GROUP BY s.id ORDER BY s.scheduled_at ASC LIMIT 50`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) => {
   try {
     const { name, email, role } = req.user;
-    const session = await LiveSession.findByIdAndUpdate(
-      req.params.id,
-      { $push: { registeredAttendees: { name, email, role } } },
-      { new: true }
-    ).lean();
-    if (!session) return res.status(404).json({ error: 'Session not found' });
-    res.json({ registered: true, attendeeCount: session.registeredAttendees?.length || 1 });
+    const inserted = await query(`
+      INSERT INTO session_registrations (session_id, name, email, role)
+      SELECT id, $2, $3, $4 FROM live_sessions WHERE id = $1
+      RETURNING session_id`, [req.params.id, name, email, role]);
+    if (!inserted.rowCount) return res.status(404).json({ error: 'Session not found' });
+    const count = await query('SELECT COUNT(*)::int AS count FROM session_registrations WHERE session_id = $1', [req.params.id]);
+    res.json({ registered: true, attendeeCount: count.rows[0].count });
   } catch (e) {
     next(e);
   }
@@ -531,14 +595,25 @@ app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) 
 
 app.get('/api/videos', async (req, res, next) => {
   try {
-    const filter = { moderationStatus: 'approved' };
-    if (req.query.category && req.query.category !== 'All') filter.category = String(req.query.category).slice(0, 100);
-    const items = await ShortVideo.find(filter).sort({ createdAt: -1 }).limit(60).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = ["v.moderation_status = 'approved'"];
+    if (req.query.category && req.query.category !== 'All') { values.push(String(req.query.category).slice(0, 100)); where.push("v.category = $" + values.length); }
+    const result = await query(`
+      SELECT v.id AS "_id", v.title, v.description, v.category, v.creator_id AS "creatorId",
+             v.creator_name AS "creatorName", v.creator_role AS "creatorRole", v.video_url AS "videoUrl",
+             v.storage_mode AS "storageMode", v.moderation_status AS "moderationStatus",
+             v.likes_count AS "likesCount", v.shares_count AS "sharesCount",
+             v.contest_id AS "contestId", v.votes_count AS "votesCount",
+             v.created_at AS "createdAt", v.updated_at AS "updatedAt",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM video_comments c WHERE c.video_id = v.id), '[]'::jsonb) AS comments
+        FROM videos v WHERE ${where.join(" AND ")}
+       ORDER BY v.created_at DESC LIMIT 60`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res, next) => {
   let saved = false;
@@ -548,7 +623,7 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
     const category = String(req.body?.category || 'Physics').trim();
     const creatorName = memberName(req);
     const creatorRole = req.user.role;
-    const contestId = req.body?.contestId && /^[a-f\d]{24}$/i.test(req.body.contestId) ? req.body.contestId : null;
+    const contestId = req.body?.contestId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.contestId) ? req.body.contestId : null;
 
     let videoUrl = String(req.body?.videoUrl || '').trim();
     let storageMode = 'external_url';
@@ -570,24 +645,21 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
       await fs.promises.rename(req.file.path, destination);
       req.file.path = destination;
     }
-    const created = await ShortVideo.create({
-      submissionKey: contentKey(title + ' ' + description),
-      title,
-      description,
-      category,
-      creatorId: req.user._id,
-      creatorName,
-      creatorRole,
-      videoUrl,
-      storageMode,
-      contestId,
-      moderationStatus: 'approved',
-    });
+    const created = await query(`
+      INSERT INTO videos
+        (submission_key, title, description, category, creator_id, creator_name,
+         creator_role, video_url, storage_mode, contest_id, moderation_status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'approved')
+      RETURNING id AS "_id", title, description, category, creator_id AS "creatorId",
+                creator_name AS "creatorName", creator_role AS "creatorRole",
+                video_url AS "videoUrl", storage_mode AS "storageMode",
+                moderation_status AS "moderationStatus", likes_count AS "likesCount",
+                shares_count AS "sharesCount", contest_id AS "contestId",
+                votes_count AS "votesCount", created_at AS "createdAt"`,
+      [contentKey(title + ' ' + description), title, description, category, req.user._id,
+       creatorName, creatorRole, videoUrl, storageMode, contestId]);
     saved = true;
-    res.status(201).json({
-      video: created,
-      message: 'Video published.',
-    });
+    res.status(201).json({ video: created.rows[0], message: 'Video published.' });
   } catch (e) {
     next(e);
   } finally {
@@ -597,356 +669,328 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
 
 app.post('/api/videos/:id/like', requireAuth, async (req, res, next) => {
   try {
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { $inc: { likesCount: 1 } }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.json({ likesCount: video.likesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE videos SET likes_count = likes_count + 1, updated_at = NOW() WHERE id = $1 RETURNING likes_count AS "likesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.json({ sharesCount: video.sharesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE videos SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/comments', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        body: z.string().trim().min(1).max(2000),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Comment author and text are required' });
+    const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Comment text is required' });
     const problem = await checkSubmission(parsed.data, ['body']);
     if (problem) return res.status(422).json({ error: problem });
-    const video = await ShortVideo.findByIdAndUpdate(
-      req.params.id,
-      { $push: { comments: { ...parsed.data, authorName: memberName(req), authorRole: req.user.role } } },
-      { new: true }
-    ).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    res.status(201).json({ comments: video.comments });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO video_comments (video_id, author_name, author_role, body)
+      SELECT id, $2, $3, $4 FROM videos WHERE id = $1
+      RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
+      [req.params.id, memberName(req), req.user.role, parsed.data.body]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    res.status(201).json({ comment: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/videos/:id/report', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        reason: z.string().trim().min(3).max(500),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Report reason is required' });
-    const video = await ShortVideo.findByIdAndUpdate(
-      req.params.id,
-      { $push: { reports: { ...parsed.data, reportedByName: memberName(req) } } },
-      { new: true }
-    ).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
+    const result = await query(`
+      INSERT INTO video_reports (video_id, reported_by_name, reason)
+      SELECT id, $2, $3 FROM videos WHERE id = $1 RETURNING id`,
+      [req.params.id, memberName(req), parsed.data.reason]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
     res.status(201).json({ reported: true });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/contests', async (_req, res, next) => {
   try {
-    const contests = await Contest.find().populate('winnerSubmissionId', 'title creatorName votesCount').sort({ deadline: -1 }).lean();
-    const submissions = await ShortVideo.find({ contestId: { $ne: null }, moderationStatus: 'approved' })
-      .sort({ votesCount: -1, createdAt: -1 })
-      .lean();
-    res.json({ contests, submissions });
-  } catch (e) {
-    next(e);
-  }
+    const [contests, submissions] = await Promise.all([
+      query(`
+        SELECT c.id AS "_id", c.title, c.category, c.rules, c.deadline, c.status,
+               c.winner_submission_id AS "winnerSubmissionId",
+               CASE WHEN v.id IS NULL THEN NULL ELSE jsonb_build_object(
+                 '_id', v.id, 'title', v.title, 'creatorName', v.creator_name, 'votesCount', v.votes_count
+               ) END AS "winnerSubmission",
+               c.created_at AS "createdAt", c.updated_at AS "updatedAt"
+          FROM contests c LEFT JOIN videos v ON v.id = c.winner_submission_id
+         ORDER BY c.deadline DESC`),
+      query(`
+        SELECT id AS "_id", title, description, category, creator_id AS "creatorId",
+               creator_name AS "creatorName", creator_role AS "creatorRole",
+               video_url AS "videoUrl", storage_mode AS "storageMode",
+               moderation_status AS "moderationStatus", likes_count AS "likesCount",
+               shares_count AS "sharesCount", contest_id AS "contestId",
+               votes_count AS "votesCount", created_at AS "createdAt"
+          FROM videos WHERE contest_id IS NOT NULL AND moderation_status = 'approved'
+         ORDER BY votes_count DESC, created_at DESC`)
+    ]);
+    res.json({ contests: contests.rows, submissions: submissions.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
   try {
     const submissionId = String(req.body?.submissionId || '');
-    if (!/^[a-f\d]{24}$/i.test(submissionId)) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionId)) {
       return res.status(400).json({ error: 'Valid submissionId is required' });
     }
-    const contest = await Contest.findById(req.params.id);
-    if (!contest) return res.status(404).json({ error: 'Contest not found' });
-    if (contest.status !== 'open') return res.status(400).json({ error: 'Voting is closed for this contest' });
-
     const fp = voterKey(req);
-    if (contest.voterFingerprints.includes(fp)) {
-      return res.status(429).json({ error: 'Duplicate vote detected from this browser/network for this contest.' });
+    const voted = await query(`
+      WITH eligible AS (
+        SELECT c.id AS contest_id, v.id AS video_id
+          FROM contests c JOIN videos v ON v.contest_id = c.id
+         WHERE c.id = $1 AND c.status = 'open' AND v.id = $2
+      ), inserted AS (
+        INSERT INTO contest_votes (contest_id, voter_fingerprint, video_id)
+        SELECT contest_id, $3, video_id FROM eligible
+        ON CONFLICT (contest_id, voter_fingerprint) DO NOTHING
+        RETURNING video_id
+      )
+      UPDATE videos SET votes_count = votes_count + 1, updated_at = NOW()
+       WHERE id IN (SELECT video_id FROM inserted)
+      RETURNING id AS "submissionId", votes_count AS "votesCount"`,
+      [req.params.id, submissionId, fp]);
+    if (!voted.rowCount) {
+      const contest = await query('SELECT status FROM contests WHERE id = $1', [req.params.id]);
+      if (!contest.rowCount) return res.status(404).json({ error: 'Contest not found' });
+      if (contest.rows[0].status !== 'open') return res.status(400).json({ error: 'Voting is closed for this contest' });
+      const duplicate = await query('SELECT 1 FROM contest_votes WHERE contest_id = $1 AND voter_fingerprint = $2', [req.params.id, fp]);
+      if (duplicate.rowCount) return res.status(429).json({ error: 'Duplicate vote detected from this browser/network for this contest.' });
+      return res.status(404).json({ error: 'Contest video submission not found' });
     }
-    const video = await ShortVideo.findOneAndUpdate(
-      { _id: submissionId, contestId: contest._id },
-      { $inc: { votesCount: 1 } },
-      { new: true }
-    );
-    if (!video) return res.status(404).json({ error: 'Contest video submission not found' });
-    contest.voterFingerprints.push(fp);
-    await contest.save();
-    res.json({ voted: true, submissionId: String(video._id), votesCount: video.votesCount });
-  } catch (e) {
-    next(e);
-  }
+    res.json({ voted: true, ...voted.rows[0] });
+  } catch (e) { next(e); }
 });
 
 // --- COMMUNITY POSTS & VERIFICATION ---
 app.get('/api/community/posts', async (req, res, next) => {
   try {
-    const filter = { moderationStatus: 'approved' };
-    if (req.query.topic && req.query.topic !== 'All') filter.topic = String(req.query.topic).slice(0, 80);
-    const items = await CommunityPost.find(filter).sort({ createdAt: -1 }).limit(60).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = ["p.moderation_status = 'approved'"];
+    if (req.query.topic && req.query.topic !== 'All') { values.push(String(req.query.topic).slice(0, 80)); where.push("p.topic = $" + values.length); }
+    const result = await query(`
+      SELECT p.id AS "_id", p.title, p.body, p.topic, p.author_id AS "authorId",
+             p.author_name AS "authorName", p.author_role AS "authorRole",
+             p.author_verified AS "authorVerified", p.moderation_status AS "moderationStatus",
+             p.shares_count AS "sharesCount", p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+             (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS "likesCount",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM post_comments c WHERE c.post_id = p.id), '[]'::jsonb) AS comments
+        FROM community_posts p WHERE ${where.join(' AND ')}
+       ORDER BY p.created_at DESC LIMIT 60`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(240),
-        body: z.string().trim().min(10).max(8000),
-        topic: z.string().max(80).optional().default('General Science'),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      title: z.string().trim().min(4).max(240),
+      body: z.string().trim().min(10).max(8000),
+      topic: z.string().max(80).optional().default('General Science'),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Title and body (min 10 chars) are required' });
-
-    const authorName = memberName(req);
-    const authorRole = req.user.role;
-    const isStaff = req.user && ['admin', 'super_admin', 'editor'].includes(req.user.role);
-
+    const isStaff = ['admin', 'super_admin', 'editor'].includes(req.user.role);
     const problem = await checkSubmission(parsed.data, ['title', 'body']);
     if (problem) return res.status(422).json({ error: problem });
-    const post = await CommunityPost.create({
-      submissionKey: contentKey(parsed.data.body),
-      title: parsed.data.title,
-      body: parsed.data.body,
-      topic: parsed.data.topic,
-      authorId: req.user._id,
-      authorName,
-      authorRole,
-      authorVerified: Boolean(req.user?.profileVerified || isStaff),
-      moderationStatus: 'approved',
-    });
-
-    res.status(201).json({
-      post,
-      message: 'Post published.',
-    });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO community_posts
+        (submission_key, title, body, topic, author_id, author_name, author_role, author_verified, moderation_status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'approved')
+      RETURNING id AS "_id", title, body, topic, author_id AS "authorId",
+                author_name AS "authorName", author_role AS "authorRole",
+                author_verified AS "authorVerified", moderation_status AS "moderationStatus",
+                shares_count AS "sharesCount", created_at AS "createdAt"`,
+      [contentKey(parsed.data.body), parsed.data.title, parsed.data.body, parsed.data.topic,
+       req.user._id, memberName(req), req.user.role, Boolean(req.user.profileVerified || isStaff)]);
+    res.status(201).json({ post: { ...result.rows[0], likesCount: 0, comments: [] }, message: 'Post published.' });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/like', requireAuth, async (req, res, next) => {
   try {
     const key = voterKey(req);
-    const post = await CommunityPost.findById(req.params.id);
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    const idx = post.likes.indexOf(key);
-    if (idx >= 0) post.likes.splice(idx, 1);
-    else post.likes.push(key);
-    await post.save();
-    res.json({ likesCount: post.likes.length });
-  } catch (e) {
-    next(e);
-  }
+    const post = await query('SELECT id FROM community_posts WHERE id = $1', [req.params.id]);
+    if (!post.rowCount) return res.status(404).json({ error: 'Post not found' });
+    const prior = await query('SELECT 1 FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
+    if (prior.rowCount) await query('DELETE FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
+    else await query('INSERT INTO post_likes (post_id, voter_key) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, key]);
+    const count = await query('SELECT COUNT(*)::int AS "likesCount" FROM post_likes WHERE post_id = $1', [req.params.id]);
+    res.json(count.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const post = await CommunityPost.findByIdAndUpdate(req.params.id, { $inc: { sharesCount: 1 } }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    res.json({ sharesCount: post.sharesCount });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query('UPDATE community_posts SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/comments', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        body: z.string().trim().min(1).max(2000),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Author name and comment text are required' });
+    const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Comment text is required' });
     const problem = await checkSubmission(parsed.data, ['body']);
     if (problem) return res.status(422).json({ error: problem });
-    const post = await CommunityPost.findByIdAndUpdate(
-      req.params.id,
-      { $push: { comments: { ...parsed.data, authorName: memberName(req), authorRole: req.user.role } } },
-      { new: true }
-    ).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    res.status(201).json({ comments: post.comments });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      INSERT INTO post_comments (post_id, author_name, author_role, body)
+      SELECT id, $2, $3, $4 FROM community_posts WHERE id = $1
+      RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
+      [req.params.id, memberName(req), req.user.role, parsed.data.body]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    res.status(201).json({ comment: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/report', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        reason: z.string().trim().min(3).max(500),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Please provide a reason for reporting' });
-    const post = await CommunityPost.findByIdAndUpdate(
-      req.params.id,
-      { $push: { reports: { ...parsed.data, reportedByName: memberName(req) } } },
-      { new: true }
-    ).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
+    const result = await query(`
+      INSERT INTO post_reports (post_id, reported_by_name, reason)
+      SELECT id, $2, $3 FROM community_posts WHERE id = $1 RETURNING id`,
+      [req.params.id, memberName(req), parsed.data.reason]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
     res.status(201).json({ reported: true });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/notifications', async (req, res, next) => {
   try {
-    const filter = req.query.role ? { audienceRole: { $in: ['all', String(req.query.role)] } } : {};
-    const items = await NotificationItem.find(filter).sort({ createdAt: -1 }).limit(30).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const values = [];
+    const where = req.query.role ? "(audience_role = 'all' OR audience_role = $1)" : "";
+    if (req.query.role) values.push(String(req.query.role));
+    const result = await query(`
+      SELECT id AS "_id", title, message, audience_role AS "audienceRole",
+             category, link_url AS "linkUrl", created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM notifications ${where ? "WHERE " + where : ""}
+       ORDER BY created_at DESC LIMIT 30`, values);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
+
+
 
 // --- ADMIN & SUPER ADMIN ENDPOINTS ---
 const staffRoles = ['admin', 'super_admin', 'editor'];
 
 app.get('/api/admin/overview', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const [
-      usersCount,
-      articlesCount,
-      publishedArticlesCount,
-      pendingPostsCount,
-      videosCount,
-      opportunitiesCount,
-      journalsCount,
-      liveSessionsCount,
-      contestsCount,
-    ] = await Promise.all([
-      User.countDocuments(),
-      Article.countDocuments(),
-      Article.countDocuments({ status: 'published' }),
-      CommunityPost.countDocuments({ moderationStatus: 'pending' }),
-      ShortVideo.countDocuments(),
-      Opportunity.countDocuments(),
-      JournalEntry.countDocuments(),
-      LiveSession.countDocuments(),
-      Contest.countDocuments(),
-    ]);
-    res.json({
-      counts: {
-        users: usersCount,
-        articles: articlesCount,
-        publishedArticles: publishedArticlesCount,
-        pendingPosts: pendingPostsCount,
-        videos: videosCount,
-        opportunities: opportunitiesCount,
-        journals: journalsCount,
-        liveSessions: liveSessionsCount,
-        contests: contestsCount,
-      },
-    });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM users) AS users,
+        (SELECT COUNT(*)::int FROM articles) AS articles,
+        (SELECT COUNT(*)::int FROM articles WHERE status = 'published') AS "publishedArticles",
+        (SELECT COUNT(*)::int FROM community_posts WHERE moderation_status = 'pending') AS "pendingPosts",
+        (SELECT COUNT(*)::int FROM videos) AS videos,
+        (SELECT COUNT(*)::int FROM opportunities) AS opportunities,
+        (SELECT COUNT(*)::int FROM journal_entries) AS journals,
+        (SELECT COUNT(*)::int FROM live_sessions) AS "liveSessions",
+        (SELECT COUNT(*)::int FROM contests) AS contests`);
+    res.json({ counts: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/users', requireAuth, requireRole('admin', 'super_admin'), async (_req, res, next) => {
   try {
-    const items = await User.find()
-      .select('_id name email role active emailVerified profileVerified institution district qualifications lastLoginAt createdAt')
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", name, email, role, active,
+             email_verified AS "emailVerified", profile_verified AS "profileVerified",
+             institution, district, qualifications, last_login_at AS "lastLoginAt",
+             created_at AS "createdAt"
+        FROM users ORDER BY created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/admin/users', requireAuth, requireRole('super_admin'), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(2).max(120),
-        email: z.string().email().max(254),
-        password: z.string().min(10).max(200),
-        role: z.enum(ACCOUNT_ROLES),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().email().max(254),
+      password: z.string().min(10).max(200),
+      role: z.enum(ACCOUNT_ROLES),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user creation data', details: parsed.error.issues });
     const email = parsed.data.email.toLowerCase();
-    if (await User.exists({ email })) return res.status(409).json({ error: 'Email already exists' });
-    const created = await User.create({
-      name: parsed.data.name,
-      email,
-      passwordHash: await bcrypt.hash(parsed.data.password, 12),
-      role: parsed.data.role,
-      active: true,
-      emailVerified: true,
-      profileVerified: true,
-    });
-    await recordAudit(req, 'SUPER_ADMIN_CREATE_USER', 'User', created._id, `Created ${email} with role ${created.role}`);
-    res.status(201).json({ user: { id: String(created._id), name: created.name, email: created.email, role: created.role } });
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const created = await query(`
+      INSERT INTO users (name, email, password_hash, role, active, email_verified, profile_verified)
+      VALUES ($1,$2,$3,$4,TRUE,TRUE,TRUE)
+      RETURNING id AS "_id", name, email, role`,
+      [parsed.data.name, email, passwordHash, parsed.data.role]);
+    const user = created.rows[0];
+    await recordAudit(req, 'SUPER_ADMIN_CREATE_USER', 'User', user._id, `Created ${email} with role ${user.role}`);
+    res.status(201).json({ user: { id: String(user._id), name: user.name, email: user.email, role: user.role } });
   } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'Email already exists' });
     next(e);
   }
 });
 
 app.patch('/api/admin/users/:id', requireAuth, requireRole('admin', 'super_admin'), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        role: z.enum(ACCOUNT_ROLES).optional(),
-        active: z.boolean().optional(),
-        profileVerified: z.boolean().optional(),
-        emailVerified: z.boolean().optional(),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      role: z.enum(ACCOUNT_ROLES).optional(),
+      active: z.boolean().optional(),
+      profileVerified: z.boolean().optional(),
+      emailVerified: z.boolean().optional(),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user update fields' });
     if ((parsed.data.role === 'super_admin' || parsed.data.role === 'admin') && req.user.role !== 'super_admin') {
       return res.status(403).json({ error: 'Only Super Admin can assign Admin or Super Admin roles' });
     }
-    const updated = await User.findByIdAndUpdate(req.params.id, parsed.data, { new: true }).select(
-      '_id name email role active emailVerified profileVerified'
-    );
-    if (!updated) return res.status(404).json({ error: 'User not found' });
-    await recordAudit(req, 'ADMIN_UPDATE_USER', 'User', updated._id, JSON.stringify(parsed.data));
-    res.json({ user: updated });
-  } catch (e) {
-    next(e);
-  }
+    const fields = { role: 'role', active: 'active', profileVerified: 'profile_verified', emailVerified: 'email_verified' };
+    const values = [], sets = [];
+    for (const [key, column] of Object.entries(fields)) {
+      if (parsed.data[key] !== undefined) { values.push(parsed.data[key]); sets.push(column + ' = $' + values.length); }
+    }
+    if (!sets.length) return res.status(400).json({ error: 'No user fields supplied' });
+    values.push(req.params.id);
+    const updated = await query(`
+      UPDATE users SET ${sets.join(', ')}, updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING id AS "_id", name, email, role, active,
+                 email_verified AS "emailVerified", profile_verified AS "profileVerified"`, values);
+    if (!updated.rowCount) return res.status(404).json({ error: 'User not found' });
+    await recordAudit(req, 'ADMIN_UPDATE_USER', 'User', updated.rows[0]._id, JSON.stringify(parsed.data));
+    res.json({ user: updated.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/articles', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await Article.find()
-      .select('-fullText')
-      .populate('issue', 'title magazine volume issueNumber year')
-      .sort({ updatedAt: -1 })
-      .limit(200)
-      .lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract,
+             a.issue_id AS issue, a.published_at AS "publishedAt", a.pdf_url AS "pdfUrl",
+             a.doi, a.license, a.status, a.created_by AS "createdBy",
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE jsonb_build_object(
+               '_id', i.id, 'title', i.title, 'magazine', i.magazine,
+               'volume', i.volume, 'issueNumber', i.issue_number, 'year', i.year
+             ) END AS issue_details,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       ORDER BY a.updated_at DESC LIMIT 200`);
+    res.json({ items: result.rows.map(({ issue_details, ...article }) => ({ ...article, issue: issue_details })) });
+  } catch (e) { next(e); }
 });
 
 const articleSchema = z.object({
@@ -965,7 +1009,7 @@ const articleSchema = z.object({
     .min(1)
     .max(30),
   keywords: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
-  issue: z.string().regex(/^[a-f\d]{24}$/i).optional().nullable(),
+  issue: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).optional().nullable(),
   publishedAt: z.string().optional().nullable(),
   pdfUrl: z.string().max(500).optional().or(z.literal('')).nullable(),
   doi: z.string().max(200).optional().or(z.literal('')),
@@ -976,319 +1020,228 @@ const articleSchema = z.object({
 });
 
 app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'abstract', 'fullText']), async (req, res, next) => {
+  const client = await pool.connect();
   try {
     const parsed = articleSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid article data', details: parsed.error.issues });
-    if (await Article.exists({ slug: parsed.data.slug })) return res.status(409).json({ error: 'Slug already exists' });
-    const data = {
-      ...parsed.data,
-      issue: parsed.data.issue || null,
-      publishedAt: parsed.data.status === 'published' ? (parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date()) : null,
-      createdBy: req.user._id,
-    };
-    const article = await Article.create(data);
-    await recordAudit(req, 'CREATE_ARTICLE', 'Article', article._id, article.title);
-    res.status(201).json({ article: await Article.findById(article._id).select('-fullText').lean() });
+    const d = parsed.data;
+    await client.query('BEGIN');
+    const inserted = await client.query(`
+      INSERT INTO articles
+        (title, slug, category, abstract, full_text, issue_id, published_at, pdf_url, doi, license, status, created_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      RETURNING id AS "_id", title, slug, category, abstract, issue_id AS issue,
+                published_at AS "publishedAt", pdf_url AS "pdfUrl", doi, license,
+                status, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [d.title, d.slug, d.category, d.abstract, d.fullText, d.issue || null,
+       d.status === 'published' ? (d.publishedAt ? new Date(d.publishedAt) : new Date()) : null,
+       d.pdfUrl || null, d.doi || null, d.license || null, d.status, req.user._id]);
+    const id = inserted.rows[0]._id;
+    for (let i = 0; i < d.authors.length; i++) {
+      const a = d.authors[i];
+      await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
+        [id, a.name, a.affiliation || '', a.email || '', i]);
+    }
+    for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ', [id, d.keywords[i], i]);
+    for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [id, d.references[i], i]);
+    await client.query('COMMIT');
+    await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, d.title);
+    res.status(201).json({ article: inserted.rows[0] });
   } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (e.code === '23505') return res.status(409).json({ error: e.constraint?.includes('slug') ? 'Slug already exists' : 'Duplicate article data' });
     next(e);
-  }
+  } finally { client.release(); }
 });
 
-const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+const uuidSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 app.patch('/api/admin/articles/:id', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'abstract', 'fullText']), async (req, res, next) => {
+  const client = await pool.connect();
   try {
-    if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
+    if (!uuidSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
     const parsed = articleSchema.partial().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid article data', details: parsed.error.issues });
-    const data = { ...parsed.data };
-    if (data.status === 'published' && !data.publishedAt) data.publishedAt = new Date();
-    if (data.issue === '') data.issue = null;
-    const article = await Article.findByIdAndUpdate(req.params.id, data, { new: true, runValidators: true })
-      .select('-fullText')
-      .lean();
-    if (!article) return res.status(404).json({ error: 'Article not found' });
-    await recordAudit(req, 'UPDATE_ARTICLE', 'Article', article._id, `status=${article.status}`);
-    res.json({ article });
+    const d = parsed.data;
+    const map = { title:'title', slug:'slug', category:'category', abstract:'abstract', fullText:'full_text',
+      issue:'issue_id', publishedAt:'published_at', pdfUrl:'pdf_url', doi:'doi', license:'license', status:'status' };
+    const values = [], sets = [];
+    for (const [key, column] of Object.entries(map)) {
+      if (d[key] !== undefined) {
+        let value = d[key];
+        if (key === 'issue' && !value) value = null;
+        if (key === 'publishedAt' && value) value = new Date(value);
+        values.push(value);
+        sets.push(column + ' = $' + values.length);
+      }
+    }
+    if (d.status === 'published' && d.publishedAt === undefined) sets.push("published_at = COALESCE(published_at, NOW())");
+    values.push(req.params.id);
+    await client.query('BEGIN');
+    const updated = await client.query(`
+      UPDATE articles SET ${sets.length ? sets.join(', ') + ', ' : ''}updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING id AS "_id", title, slug, category, abstract, issue_id AS issue,
+                 published_at AS "publishedAt", pdf_url AS "pdfUrl", doi, license,
+                 status, created_at AS "createdAt", updated_at AS "updatedAt"`, values);
+    if (!updated.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Article not found' }); }
+    if (d.authors !== undefined) {
+      await client.query('DELETE FROM article_authors WHERE article_id = $1', [req.params.id]);
+      for (let i = 0; i < d.authors.length; i++) {
+        const a = d.authors[i];
+        await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
+          [req.params.id, a.name, a.affiliation || '', a.email || '', i]);
+      }
+    }
+    if (d.keywords !== undefined) {
+      await client.query('DELETE FROM article_keywords WHERE article_id = $1', [req.params.id]);
+      for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ', [req.params.id, d.keywords[i], i]);
+    }
+    if (d.references !== undefined) {
+      await client.query('DELETE FROM article_references WHERE article_id = $1', [req.params.id]);
+      for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [req.params.id, d.references[i], i]);
+    }
+    await client.query('COMMIT');
+    await recordAudit(req, 'UPDATE_ARTICLE', 'Article', req.params.id, `status=${updated.rows[0].status}`);
+    res.json({ article: updated.rows[0] });
   } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
     next(e);
-  }
+  } finally { client.release(); }
 });
 
 app.delete('/api/admin/articles/:id', requireAuth, requireRole('admin', 'super_admin'), async (req, res, next) => {
   try {
-    if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
-    const item = await Article.findByIdAndDelete(req.params.id);
-    if (!item) return res.status(404).json({ error: 'Article not found' });
-    await recordAudit(req, 'DELETE_ARTICLE', 'Article', req.params.id, item.title);
+    if (!uuidSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
+    const item = await query('DELETE FROM articles WHERE id = $1 RETURNING id, title', [req.params.id]);
+    if (!item.rowCount) return res.status(404).json({ error: 'Article not found' });
+    await recordAudit(req, 'DELETE_ARTICLE', 'Article', req.params.id, item.rows[0].title);
     res.status(204).end();
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/admin/issues', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'description']), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        title: z.string().min(3).max(240),
-        magazine: z.string().max(120).optional().default('TNSF E-Journal'),
-        volume: z.number().int().min(1),
-        issueNumber: z.number().int().min(1),
-        year: z.number().int().min(1900).max(2200),
-        publishedAt: z.string().optional().nullable(),
-        coverImageUrl: z.string().max(500).optional().or(z.literal('')),
-        pdfUrl: z.string().max(500).optional().or(z.literal('')),
-        description: z.string().max(3000).optional(),
-        status: z.enum(['draft', 'published', 'archived']).optional().default('published'),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid issue data', details: parsed.error.issues });
-    const issue = await Issue.create({
-      ...parsed.data,
-      publishedAt: parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date(),
-    });
-    await recordAudit(req, 'CREATE_ISSUE', 'Issue', issue._id, issue.title);
-    res.status(201).json({ issue });
-  } catch (e) {
-    next(e);
-  }
+    const parsed = z.object({
+      title:z.string().min(3).max(240), magazine:z.string().max(120).optional().default('TNSF E-Journal'),
+      volume:z.number().int().min(1), issueNumber:z.number().int().min(1),
+      year:z.number().int().min(1900).max(2200), publishedAt:z.string().optional().nullable(),
+      coverImageUrl:z.string().max(500).optional().or(z.literal('')),
+      pdfUrl:z.string().max(500).optional().or(z.literal('')),
+      description:z.string().max(3000).optional(), status:z.enum(['draft','published','archived']).optional().default('published')
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error:'Invalid issue data', details:parsed.error.issues });
+    const d=parsed.data;
+    const result=await query(`
+      INSERT INTO issues (title,magazine,volume,issue_number,year,published_at,cover_image_url,pdf_url,description,status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      RETURNING id AS "_id",title,magazine,volume,issue_number AS "issueNumber",year,
+                published_at AS "publishedAt",cover_image_url AS "coverImageUrl",
+                pdf_url AS "pdfUrl",description,status,created_at AS "createdAt",updated_at AS "updatedAt"`,
+      [d.title,d.magazine,d.volume,d.issueNumber,d.year,d.publishedAt?new Date(d.publishedAt):new Date(),
+       d.coverImageUrl||'',d.pdfUrl||'',d.description||'',d.status]);
+    await recordAudit(req,'CREATE_ISSUE','Issue',result.rows[0]._id,result.rows[0].title);
+    res.status(201).json({issue:result.rows[0]});
+  } catch(e) { if(e.code==='23505') return res.status(409).json({error:'This issue number already exists for that volume and year'}); next(e); }
 });
 
 app.get('/api/admin/community/posts', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await CommunityPost.find().sort({ createdAt: -1 }).limit(200).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT p.id AS "_id", p.title, p.body, p.topic, p.author_id AS "authorId",
+             p.author_name AS "authorName", p.author_role AS "authorRole",
+             p.author_verified AS "authorVerified", p.moderation_status AS "moderationStatus",
+             p.shares_count AS "sharesCount", p.created_at AS "createdAt",
+             (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS "likesCount",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM post_comments c WHERE c.post_id = p.id), '[]'::jsonb) AS comments
+        FROM community_posts p ORDER BY p.created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/admin/community/posts/:id/moderate', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
   try {
     const status = req.body?.moderationStatus;
-    if (!['pending', 'approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid moderation status' });
-    }
-    const post = await CommunityPost.findByIdAndUpdate(req.params.id, { moderationStatus: status }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    await recordAudit(req, 'MODERATE_POST', 'CommunityPost', post._id, `status=${status}`);
-    res.json({ post });
-  } catch (e) {
-    next(e);
-  }
+    if (!['pending', 'approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid moderation status' });
+    const result = await query(`
+      UPDATE community_posts SET moderation_status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id AS "_id", title, body, topic, author_name AS "authorName",
+                 author_role AS "authorRole", moderation_status AS "moderationStatus",
+                 shares_count AS "sharesCount", created_at AS "createdAt"`, [req.params.id, status]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    await recordAudit(req, 'MODERATE_POST', 'CommunityPost', result.rows[0]._id, `status=${status}`);
+    res.json({ post: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/videos', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await ShortVideo.find().sort({ createdAt: -1 }).limit(200).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", title, description, category, creator_id AS "creatorId",
+             creator_name AS "creatorName", creator_role AS "creatorRole",
+             video_url AS "videoUrl", storage_mode AS "storageMode",
+             moderation_status AS "moderationStatus", likes_count AS "likesCount",
+             shares_count AS "sharesCount", contest_id AS "contestId",
+             votes_count AS "votesCount", created_at AS "createdAt"
+        FROM videos ORDER BY created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/admin/videos/:id/moderate', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
   try {
     const status = req.body?.moderationStatus;
-    if (!['pending', 'approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid video moderation status' });
-    }
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { moderationStatus: status }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    await recordAudit(req, 'MODERATE_VIDEO', 'ShortVideo', video._id, `status=${status}`);
-    res.json({ video });
-  } catch (e) {
-    next(e);
-  }
+    if (!['pending', 'approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid video moderation status' });
+    const result = await query(`
+      UPDATE videos SET moderation_status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id AS "_id", title, description, category, creator_name AS "creatorName",
+                 creator_role AS "creatorRole", video_url AS "videoUrl",
+                 moderation_status AS "moderationStatus", likes_count AS "likesCount",
+                 shares_count AS "sharesCount", contest_id AS "contestId",
+                 votes_count AS "votesCount", created_at AS "createdAt"`, [req.params.id, status]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    await recordAudit(req, 'MODERATE_VIDEO', 'ShortVideo', result.rows[0]._id, `status=${status}`);
+    res.json({ video: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
-app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'rules']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(3).max(220),
-        category: z.string().max(100).optional().default('Science Experiments'),
-        rules: z.string().trim().min(5).max(4000),
-        deadline: z.string(),
-        status: z.enum(['open', 'judging', 'completed']).optional().default('open'),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid contest details', details: parsed.error.issues });
-    const contest = await Contest.create({ ...parsed.data, deadline: new Date(parsed.data.deadline) });
-    await recordAudit(req, 'CREATE_CONTEST', 'Contest', contest._id, contest.title);
-    res.status(201).json({ contest });
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title','rules']), async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(3).max(220),category:z.string().max(100).optional().default('Science Experiments'),rules:z.string().trim().min(5).max(4000),deadline:z.string().datetime(),status:z.enum(['open','judging','completed']).optional().default('open')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest details',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO contests(title,category,rules,deadline,status) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.category,d.rules,new Date(d.deadline),d.status]);await recordAudit(req,'CREATE_CONTEST','Contest',r.rows[0]._id,r.rows[0].title);res.status(201).json({contest:r.rows[0]});}catch(e){next(e);}
+});
+app.patch('/api/admin/contests/:id/judge',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
+ try{const p=z.object({status:z.enum(['open','judging','completed']).optional().default('completed'),winnerSubmissionId:uuidSchema.nullable().optional()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest judgement'});const r=await query(`UPDATE contests SET status=$2,winner_submission_id=$3,updated_at=NOW() WHERE id=$1 RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[req.params.id,p.data.status,p.data.winnerSubmissionId||null]);if(!r.rowCount)return res.status(404).json({error:'Contest not found'});await recordAudit(req,'JUDGE_CONTEST','Contest',r.rows[0]._id,`status=${r.rows[0].status}`);res.json({contest:r.rows[0]});}catch(e){next(e);}
+});
+app.post('/api/admin/science-feed',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(300),summary:z.string().trim().min(10).max(3000),category:z.enum(['Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research']).default('Research'),publisher:z.string().trim().min(2).max(180),sourceUrl:z.string().url().max(500),publishedAt:z.string().optional(),trending:z.boolean().optional().default(false)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid science item',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO science_items(title,summary,category,publisher,source_url,published_at,trending,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,FALSE) RETURNING id AS "_id",title,summary,category,publisher,source_url AS "sourceUrl",published_at AS "publishedAt",trending,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.summary,d.category,d.publisher,d.sourceUrl,d.publishedAt?new Date(d.publishedAt):new Date(),d.trending]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+});
+app.post('/api/admin/opportunities',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary','eligibility']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(260),organization:z.string().trim().min(2).max(200),type:z.enum(['Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam']).default('Government Exam'),eligibility:z.string().trim().min(3).max(1000),deadline:z.string().datetime(),location:z.string().max(160).optional().default('India'),applyUrl:z.string().url().max(500),summary:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid opportunity payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO opportunities(title,organization,type,eligibility,deadline,location,apply_url,summary,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,FALSE) RETURNING id AS "_id",title,organization,type,eligibility,deadline,location,apply_url AS "applyUrl",summary,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.organization,d.type,d.eligibility,new Date(d.deadline),d.location,d.applyUrl,d.summary]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+});
+app.post('/api/admin/journals',requireAuth,requireRole(...staffRoles),moderateFields(['description']),async(req,res,next)=>{
+ try{const p=z.object({name:z.string().trim().min(3).max(240),publisher:z.string().trim().min(2).max(200),scope:z.enum(['Indian','International','Open-Access','Research Report','Educational Resource']).default('Open-Access'),discipline:z.string().max(120).optional().default('Multidisciplinary Science'),issn:z.string().max(50).optional().default(''),accessType:z.string().max(100).optional().default('Open Access'),url:z.string().url().max(500),description:z.string().max(1500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid journal entry',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO journal_entries(name,publisher,scope,discipline,issn,access_type,url,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id AS "_id",name,publisher,scope,discipline,issn,access_type AS "accessType",url,description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.name,d.publisher,d.scope,d.discipline,d.issn,d.accessType,d.url,d.description]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+});
+app.post('/api/admin/live-sessions',requireAuth,requireRole(...staffRoles),moderateFields(['title','description']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(4).max(240),speaker:z.string().trim().min(2).max(160),sessionType:z.enum(['Live Webinar','Science Seminar','Online Class','Recorded Session']).default('Live Webinar'),scheduledAt:z.string().datetime(),streamUrl:z.string().max(500).optional().default(''),recordingUrl:z.string().max(500).optional().default(''),description:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid live session payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id AS "_id",title,speaker,session_type AS "sessionType",scheduled_at AS "scheduledAt",stream_url AS "streamUrl",recording_url AS "recordingUrl",description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.speaker,d.sessionType,new Date(d.scheduledAt),d.streamUrl,d.recordingUrl,d.description]);res.status(201).json({session:r.rows[0]});}catch(e){next(e);}
+});
+app.post('/api/admin/notifications',requireAuth,requireRole(...staffRoles),moderateFields(['title','message']),async(req,res,next)=>{
+ try{const p=z.object({title:z.string().trim().min(3).max(200),message:z.string().trim().min(4).max(1500),audienceRole:z.string().max(60).optional().default('all'),category:z.string().max(80).optional().default('announcement'),linkUrl:z.string().max(500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid notification payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO notifications(title,message,audience_role,category,link_url) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,message,audience_role AS "audienceRole",category,link_url AS "linkUrl",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.message,d.audienceRole,d.category,d.linkUrl]);await recordAudit(req,'CREATE_NOTIFICATION','NotificationItem',r.rows[0]._id,r.rows[0].title);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
 });
 
-app.patch('/api/admin/contests/:id/judge', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+app.get('/api/admin/audit-logs', requireAuth, requireRole('admin', 'super_admin'), async (_req, res, next) => {
   try {
-    const status = req.body?.status || 'completed';
-    const winnerSubmissionId = req.body?.winnerSubmissionId || null;
-    const contest = await Contest.findByIdAndUpdate(
-      req.params.id,
-      { status, winnerSubmissionId },
-      { new: true }
-    ).lean();
-    if (!contest) return res.status(404).json({ error: 'Contest not found' });
-    await recordAudit(req, 'JUDGE_CONTEST', 'Contest', contest._id, `status=${status}`);
-    res.json({ contest });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", actor_id AS "actorId", actor_email AS "actorEmail",
+             actor_role AS "actorRole", action, target_type AS "targetType",
+             target_id AS "targetId", details, created_at AS "createdAt"
+        FROM audit_logs ORDER BY created_at DESC LIMIT 150`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
-app.post('/api/admin/science-feed', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'summary']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(300),
-        summary: z.string().trim().min(10).max(3000),
-        category: z.string().max(100).default('Research'),
-        publisher: z.string().trim().min(2).max(180),
-        sourceUrl: z.string().url().max(500),
-        publishedAt: z.string().optional(),
-        trending: z.boolean().optional().default(false),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid science item', details: parsed.error.issues });
-    const item = await ScienceItem.create({
-      ...parsed.data,
-      publishedAt: parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date(),
-      isSampleData: false,
-    });
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.post('/api/admin/opportunities', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'summary', 'eligibility']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(260),
-        organization: z.string().trim().min(2).max(200),
-        type: z.string().max(100).default('Government Exam'),
-        eligibility: z.string().trim().min(3).max(1000),
-        deadline: z.string(),
-        location: z.string().max(160).optional().default('India'),
-        applyUrl: z.string().url().max(500),
-        summary: z.string().max(2000).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid opportunity payload', details: parsed.error.issues });
-    const item = await Opportunity.create({ ...parsed.data, deadline: new Date(parsed.data.deadline), isSampleData: false });
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.post('/api/admin/journals', requireAuth, requireRole(...staffRoles), moderateFields(['description']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(3).max(240),
-        publisher: z.string().trim().min(2).max(200),
-        scope: z.string().max(100).default('Open-Access'),
-        discipline: z.string().max(120).optional().default('Multidisciplinary Science'),
-        issn: z.string().max(50).optional().default(''),
-        accessType: z.string().max(100).optional().default('Open Access'),
-        url: z.string().url().max(500),
-        description: z.string().max(1500).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid journal entry', details: parsed.error.issues });
-    const item = await JournalEntry.create(parsed.data);
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.post('/api/admin/live-sessions', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'description']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(4).max(240),
-        speaker: z.string().trim().min(2).max(160),
-        sessionType: z.string().max(100).optional().default('Live Webinar'),
-        scheduledAt: z.string(),
-        streamUrl: z.string().max(500).optional().default(''),
-        recordingUrl: z.string().max(500).optional().default(''),
-        description: z.string().max(2000).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid live session payload', details: parsed.error.issues });
-    const session = await LiveSession.create({ ...parsed.data, scheduledAt: new Date(parsed.data.scheduledAt) });
-    res.status(201).json({ session });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.post('/api/admin/notifications', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'message']), async (req, res, next) => {
-  try {
-    const parsed = z
-      .object({
-        title: z.string().trim().min(3).max(200),
-        message: z.string().trim().min(4).max(1500),
-        audienceRole: z.string().max(60).optional().default('all'),
-        category: z.string().max(60).optional().default('announcement'),
-        linkUrl: z.string().max(500).optional().default(''),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid notification payload', details: parsed.error.issues });
-    const item = await NotificationItem.create(parsed.data);
-    await recordAudit(req, 'CREATE_NOTIFICATION', 'NotificationItem', item._id, item.title);
-    res.status(201).json({ item });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.get('/api/admin/audit-logs', requireAuth, requireRole('super_admin', 'admin'), async (_req, res, next) => {
-  try {
-    const items = await AuditLog.find().sort({ createdAt: -1 }).limit(150).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.post('/api/screening/check', requireAuth, requireRole(...staffRoles), rateLimit({windowMs:60000,limit:5}), async (req, res, next) => {
-  try {
-    const parsed = z.object({
-      text: z.string().trim().min(1).max(1000000).optional(),
-      articleId: objectId.optional(),
-      useQuetext: z.boolean().default(false),
-    }).refine(data => Boolean(data.text) !== Boolean(data.articleId)).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Choose a saved article or enter manuscript text (up to 1,000,000 characters).' });
-    const { articleId, useQuetext } = parsed.data;
-    let text = parsed.data.text;
-    const filter = { status: 'published' };
-    if (articleId) {
-      const article = await Article.findById(articleId).select('abstract +fullText').lean();
-      if (!article) return res.status(404).json({ error: 'Article no longer exists.' });
-      text = article.fullText?.trim() || article.abstract;
-      filter._id = { $ne: article._id };
-    }
-    const screening = createScreening(text);
-    if (screening.eligible) {
-      const cursor = Article.find(filter).select('title slug abstract +fullText')
-        .sort({ publishedAt: -1, _id: -1 }).limit(5000).lean().cursor({ batchSize: 10 });
-      for await (const source of cursor) screening.compare(source);
-    }
-    const result = screening.report();
-    if (useQuetext && result.eligible) {
-      result.quetext = await scanQuetext({ owner: String(req.user._id), title: 'Editorial screening', text });
-    }
-    res.json(result);
-  } catch (e) {
-    next(e);
-  }
+app.post('/api/screening/check',requireAuth,requireRole(...staffRoles),rateLimit({windowMs:60000,limit:5}),async(req,res,next)=>{
+ try{const p=z.object({text:z.string().trim().min(1).max(1000000).optional(),articleId:uuidSchema.optional(),useQuetext:z.boolean().default(false)}).refine(d=>Boolean(d.text)!==Boolean(d.articleId)).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Choose a saved article or enter manuscript text (up to 1,000,000 characters).'});let manuscript=p.data.text;if(p.data.articleId){const a=await query('SELECT abstract,full_text AS "fullText" FROM articles WHERE id=$1',[p.data.articleId]);if(!a.rowCount)return res.status(404).json({error:'Article no longer exists.'});manuscript=a.rows[0].fullText?.trim()||a.rows[0].abstract;}const screening=createScreening(manuscript);if(screening.eligible){const sources=await query(`SELECT id AS "_id",title,slug,abstract,full_text AS "fullText" FROM articles WHERE status='published' AND ($1::uuid IS NULL OR id<>$1) ORDER BY published_at DESC NULLS LAST,id DESC LIMIT 5000`,[p.data.articleId||null]);for(const source of sources.rows)screening.compare(source);}const result=screening.report();if(p.data.useQuetext&&result.eligible)result.quetext=await scanQuetext({owner:String(req.user._id),title:'Editorial screening',text:manuscript});res.json(result);}catch(e){next(e);}
 });
 
 app.use((_req, res) => res.status(404).json({ error: 'Route not found' }));
@@ -1298,11 +1251,10 @@ app.use((err, _req, res, next) => {
     const tooLarge = err.code === 'LIMIT_FILE_SIZE';
     return res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? 'Video exceeds the 25 MB limit.' : err.message });
   }
-  if (err?.code === 11000 && err.keyPattern?.submissionKey) return res.status(409).json({ error: 'This content was already submitted.' });
-  if (err?.code === 11000) return res.status(409).json({ error: 'A record with that unique value already exists' });
+  if (err?.code === '23505' && String(err.constraint || '').includes('submission_key')) return res.status(409).json({ error: 'This content was already submitted.' });
+  if (err?.code === '23505') return res.status(409).json({ error: 'A record with that unique value already exists' });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body must be valid JSON' });
-  if (err?.name === 'CastError') return res.status(400).json({ error: `Invalid value for ${err.path || 'request parameter'}` });
-  if (err?.name === 'ValidationError') {
+  if (err?.name === 'ValidationError' || err?.code === '23514' || err?.code === '22P02') {
     return res.status(400).json({ error: 'Invalid data', details: Object.values(err.errors || {}).map((item) => item.message) });
   }
   if (err?.message === 'Origin not allowed by CORS') return res.status(403).json({ error: err.message });
@@ -1314,37 +1266,11 @@ app.use((err, _req, res, next) => {
 });
 
 async function startServer() {
-  if (config.mongoUri) {
-    try {
-      await mongoose.connect(config.mongoUri);
-      console.log('MongoDB connected');
-    } catch (err) {
-      console.error('Failed to connect to MongoDB:', err.message);
-      process.exit(1);
-    }
-  } else {
-    console.warn('[server] Starting without MONGODB_URI; database endpoints require MONGODB_URI.');
-  }
-
-  const server = app.listen(config.port, () => console.log(`API listening on ${config.port}`));
-  server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(`Port ${config.port} is already in use. Stop the other process or set PORT to a different value.`);
-    } else {
-      console.error('Server error:', err);
-    }
-    process.exit(1);
-  });
-
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, async () => {
-      console.log(`Received ${signal}, shutting down...`);
-      server.close(async () => {
-        if (mongoose.connection.readyState === 1) await mongoose.disconnect();
-        process.exit(0);
-      });
-    });
-  }
+  try { await checkDatabaseConnection(); console.log('PostgreSQL connected'); }
+  catch (err) { console.error('Failed to connect to PostgreSQL:', err.message); process.exit(1); }
+  const server=app.listen(config.port,()=>console.log(`API listening on ${config.port}`));
+  server.on('error',err=>{if(err.code==='EADDRINUSE')console.error(`Port ${config.port} is already in use. Stop the other process or set PORT to a different value.`);else console.error('Server error:',err);process.exit(1);});
+  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{console.log(`Received ${signal}, shutting down...`);server.close(async()=>{await closeDatabase();process.exit(0);});});
 }
 
 if (process.env.SKIP_SERVER_LISTEN !== 'true') {
