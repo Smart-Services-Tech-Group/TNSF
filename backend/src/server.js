@@ -1042,7 +1042,7 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
       await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
         [id, a.name, a.affiliation || '', a.email || '', i]);
     }
-    for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ON CONFLICT (article_id,keyword) DO UPDATE SET position=EXCLUDED.position', [id, d.keywords[i], i]);
+    for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ', [id, d.keywords[i], i]);
     for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [id, d.references[i], i]);
     await client.query('COMMIT');
     await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, d.title);
@@ -1094,7 +1094,7 @@ app.patch('/api/admin/articles/:id', requireAuth, requireRole(...staffRoles), mo
     }
     if (d.keywords !== undefined) {
       await client.query('DELETE FROM article_keywords WHERE article_id = $1', [req.params.id]);
-      for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ON CONFLICT (article_id,keyword) DO UPDATE SET position=EXCLUDED.position', [req.params.id, d.keywords[i], i]);
+      for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ', [req.params.id, d.keywords[i], i]);
     }
     if (d.references !== undefined) {
       await client.query('DELETE FROM article_references WHERE article_id = $1', [req.params.id]);
