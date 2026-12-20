@@ -144,7 +144,6 @@ app.get('/api/health', async (_req, res) => {
     service: 'tnsf-science-platform-api',
     dbConnected: postgresConnected,
     database,
-    legacyMongoConnected: false,
     time: new Date().toISOString(),
   });
 });
