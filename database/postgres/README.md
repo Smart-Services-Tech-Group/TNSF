@@ -1,44 +1,50 @@
 # TNSF PostgreSQL database
 
-PostgreSQL 16 is the application's database. The Express API, authentication middleware, admin tools, seed scripts, screening, and Quetext cache now use PostgreSQL. Mongoose is not used by the runtime.
+PostgreSQL 16 is the only database used by TNSF. The Express API, authentication, admin tools, seed scripts, screening, and cached reports connect through the `pg` driver.
 
 ## Files
 
-- `schema.sql` — normalized SQL schema corresponding to the former MongoDB model fields, including related child tables and validation constraints.
-- `docker-compose.yml` — PostgreSQL 16 with a persistent named volume, loopback-only host port, health check, and private API network.
-- `MIGRATION.md` — export old MongoDB collections, apply the schema, import JSON data, and verify record counts.
+- `schema.sql` — normalized relational schema, constraints, indexes, and relationships.
+- `docker-compose.yml` — PostgreSQL 16 with a persistent Docker volume.
+- `MIGRATION.md` — setup and upgrade instructions for PostgreSQL.
 
-## Start PostgreSQL on Windows
+## Start PostgreSQL
 
-From the repository root, set the password in PowerShell and start the database:
+From the repository root in PowerShell:
 
 ```powershell
-$env:POSTGRES_PASSWORD = "your-existing-postgres-password"
+$secure = Read-Host "Enter a PostgreSQL password" -AsSecureString
+$env:POSTGRES_PASSWORD = [System.Net.NetworkCredential]::new("", $secure).Password
 docker compose -f database/postgres/docker-compose.yml up -d
 ```
 
-Copy `backend/.env.example` to `backend/.env` and set `DATABASE_URL` to:
-
-```text
-postgresql://tnsf:URL_ENCODED_PASSWORD@localhost:5432/tnsf
-```
-
-Apply or re-apply the schema safely:
+Apply the schema:
 
 ```powershell
 Get-Content database/postgres/schema.sql -Raw | docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf
 ```
 
-Check the connection:
+## Configure the backend
 
-```powershell
-Set-Location backend
-npm.cmd install
-npm.cmd run db:check
+Copy `backend/.env.example` to `backend/.env` and set `DATABASE_URL` to your PostgreSQL connection string. Also configure a strong `JWT_SECRET` and administrator credentials. Do not commit `.env`.
+
+For a local PostgreSQL server, the URL format is:
+
+```text
+postgresql://tnsf:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/tnsf
 ```
 
-## Data migration
+## Run and verify
 
-The SQL schema keeps each original MongoDB ObjectId in `legacy_mongo_id` and normalizes embedded arrays into child tables. To migrate existing MongoDB records, follow [MIGRATION.md](./MIGRATION.md). Keep the original MongoDB backup until the PostgreSQL row counts and application workflows are verified.
+From `backend`:
 
-Do not run `docker compose down -v`; it deletes the persistent PostgreSQL data volume.
+```powershell
+npm.cmd install
+npm.cmd run db:check
+node --test
+npm.cmd start
+```
+
+The API health endpoint is `http://localhost:8000/api/health`. Confirm that `dbConnected` is true.
+
+The database container uses a persistent volume named `tnsf_postgres_data`. Do not use `docker compose down -v` when you want to preserve database contents.
