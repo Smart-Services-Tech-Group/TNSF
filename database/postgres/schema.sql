@@ -314,3 +314,29 @@ CREATE TABLE IF NOT EXISTS quetext_scans (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS quetext_scans_expiry_idx ON quetext_scans(expires_at);
+
+-- Constraints mirroring the former Mongoose enum/length rules.
+ALTER TABLE science_items DROP CONSTRAINT IF EXISTS science_items_category_check;
+ALTER TABLE science_items ADD CONSTRAINT science_items_category_check
+  CHECK (category IN ('Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research'));
+ALTER TABLE opportunities DROP CONSTRAINT IF EXISTS opportunities_type_check;
+ALTER TABLE opportunities ADD CONSTRAINT opportunities_type_check
+  CHECK (type IN ('Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam'));
+ALTER TABLE journal_entries DROP CONSTRAINT IF EXISTS journal_entries_scope_check;
+ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_scope_check
+  CHECK (scope IN ('Indian','International','Open-Access','Research Report','Educational Resource'));
+ALTER TABLE live_sessions DROP CONSTRAINT IF EXISTS live_sessions_session_type_check;
+ALTER TABLE live_sessions ADD CONSTRAINT live_sessions_session_type_check
+  CHECK (session_type IN ('Live Webinar','Science Seminar','Online Class','Recorded Session'));
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_full_text_length_check;
+ALTER TABLE articles ADD CONSTRAINT articles_full_text_length_check
+  CHECK (full_text IS NULL OR char_length(full_text) <= 1000000);
+ALTER TABLE article_authors DROP CONSTRAINT IF EXISTS article_authors_name_length_check;
+ALTER TABLE article_authors ADD CONSTRAINT article_authors_name_length_check
+  CHECK (char_length(name) BETWEEN 2 AND 120);
+ALTER TABLE article_keywords DROP CONSTRAINT IF EXISTS article_keywords_length_check;
+ALTER TABLE article_keywords ADD CONSTRAINT article_keywords_length_check
+  CHECK (char_length(keyword) BETWEEN 1 AND 80);
+ALTER TABLE article_references DROP CONSTRAINT IF EXISTS article_references_length_check;
+ALTER TABLE article_references ADD CONSTRAINT article_references_length_check
+  CHECK (char_length(reference_text) <= 1000);
