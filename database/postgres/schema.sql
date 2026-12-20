@@ -26,10 +26,10 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS users_role_idx ON users(role);
 CREATE INDEX IF NOT EXISTS users_active_idx ON users(active);
 CREATE TABLE IF NOT EXISTS user_research_areas (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   research_area VARCHAR(80) NOT NULL,
-  position INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (user_id, research_area)
+  position INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS issues (
@@ -83,9 +83,10 @@ CREATE TABLE IF NOT EXISTS article_authors (
 );
 CREATE INDEX IF NOT EXISTS article_authors_article_idx ON article_authors(article_id, position);
 CREATE TABLE IF NOT EXISTS article_keywords (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   article_id UUID NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
   keyword VARCHAR(80) NOT NULL,
-  PRIMARY KEY(article_id, keyword)
+  position INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS article_references (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -370,4 +371,13 @@ ALTER TABLE article_authors ADD CONSTRAINT article_authors_affiliation_length_ch
   CHECK (affiliation IS NULL OR char_length(affiliation) <= 250);
 
 ALTER TABLE article_keywords ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE article_keywords DROP CONSTRAINT IF EXISTS article_keywords_pkey;
+ALTER TABLE article_keywords ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
+ALTER TABLE article_keywords ALTER COLUMN id SET NOT NULL;
+ALTER TABLE article_keywords ADD CONSTRAINT article_keywords_pkey PRIMARY KEY (id);
 CREATE INDEX IF NOT EXISTS article_keywords_order_idx ON article_keywords(article_id, position);
+ALTER TABLE user_research_areas DROP CONSTRAINT IF EXISTS user_research_areas_pkey;
+ALTER TABLE user_research_areas ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
+ALTER TABLE user_research_areas ALTER COLUMN id SET NOT NULL;
+ALTER TABLE user_research_areas ADD CONSTRAINT user_research_areas_pkey PRIMARY KEY (id);
+CREATE INDEX IF NOT EXISTS user_research_areas_order_idx ON user_research_areas(user_id, position);
