@@ -22,7 +22,7 @@ try {
   await query('DELETE FROM article_authors WHERE article_id=$1',[articleId]);
   await query('INSERT INTO article_authors(article_id,name,affiliation,position) VALUES($1,$2,$3,0)',[articleId,'Sample Contributor','TNSF Community Archive']);
   await query('DELETE FROM article_keywords WHERE article_id=$1',[articleId]);
-  for(const keyword of ['science communication','education','sample']) await query('INSERT INTO article_keywords(article_id,keyword) VALUES($1,$2) ON CONFLICT DO NOTHING',[articleId,keyword]);
+  for(const [position,keyword] of ['science communication','education','sample'].entries()) await query('INSERT INTO article_keywords(article_id,keyword,position) VALUES($1,$2,$3) ON CONFLICT(article_id,keyword) DO UPDATE SET position=EXCLUDED.position',[articleId,keyword,position]);
 
   const feeds=[
     ['ISRO Recent Mission Updates & Press Releases','Official Indian Space Research Organisation mission updates, launch press releases, and space science announcements.','Space & Astronomy','ISRO (Official)','https://www.isro.gov.in/Press.html','2026-09-28T00:00:00Z',true],
