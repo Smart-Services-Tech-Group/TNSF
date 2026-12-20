@@ -25,7 +25,6 @@ import {
   Opportunity,
   PUBLIC_REGISTRATION_ROLES,
   ScienceItem,
-  RevokedSession,
   ShortVideo,
   User,
 } from './models.js';
@@ -178,54 +177,48 @@ const registerSchema = z.object({
   bio: z.string().max(1000).optional().default(''),
 });
 
+const userSelect = \`
+  id AS "_id", name, email, role, active,
+  email_verified AS "emailVerified",
+  profile_verified AS "profileVerified",
+  institution, district, bio, qualifications,
+  last_login_at AS "lastLoginAt",
+  created_at AS "createdAt",
+  updated_at AS "updatedAt"
+\`;
+
 app.post('/api/auth/register', moderateFields(['bio']), async (req, res, next) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid registration details', details: parsed.error.issues });
-    }
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid registration details', details: parsed.error.issues });
     const email = parsed.data.email.toLowerCase();
-    if (await User.exists({ email })) {
-      return res.status(409).json({ error: 'An account with this email already exists' });
-    }
-    // Strictly enforce non-privileged role on public registration
     const safeRole = PUBLIC_REGISTRATION_ROLES.includes(parsed.data.role) ? parsed.data.role : 'student';
     const rawVerifyToken = crypto.randomBytes(24).toString('hex');
     const verifyHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-
-    const user = await User.create({
-      name: parsed.data.name,
-      email,
-      passwordHash,
-      role: safeRole,
-      active: true,
-      emailVerified: false,
-      emailVerificationTokenHash: verifyHash,
-      profileVerified: false,
-      institution: parsed.data.institution,
-      district: parsed.data.district,
-      qualifications: parsed.data.qualifications,
-      bio: parsed.data.bio,
-    });
-
-    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, `Registered ${email} as ${safeRole}`);
-    const token = signToken(user);
+    const result = await query(
+      \`INSERT INTO users
+        (name, email, password_hash, role, active, email_verified,
+         email_verification_token_hash, profile_verified, institution, district,
+         qualifications, bio)
+       VALUES ($1,$2,$3,$4,TRUE,FALSE,$5,FALSE,$6,$7,$8,$9)
+       RETURNING \${userSelect}\`,
+      [parsed.data.name, email, passwordHash, safeRole, verifyHash, parsed.data.institution,
+       parsed.data.district, parsed.data.qualifications, parsed.data.bio],
+    );
+    const user = result.rows[0];
+    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, \`Registered \${email} as \${safeRole}\`);
     res.status(201).json({
-      token,
+      token: signToken(user),
       user: {
-        id: String(user._id),
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        emailVerified: user.emailVerified,
-        profileVerified: user.profileVerified,
-        institution: user.institution,
-        district: user.district,
+        id: String(user._id), name: user.name, email: user.email, role: user.role,
+        emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        institution: user.institution, district: user.district,
       },
       verificationTokenPreview: config.nodeEnv !== 'production' ? rawVerifyToken : undefined,
     });
   } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'An account with this email already exists' });
     next(e);
   }
 });
@@ -235,136 +228,162 @@ app.post('/api/auth/verify-email', async (req, res, next) => {
     const rawToken = String(req.body?.token || '').trim();
     if (!rawToken) return res.status(400).json({ error: 'Verification token is required' });
     const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const user = await User.findOne({ emailVerificationTokenHash: hash });
-    if (!user) return res.status(400).json({ error: 'Invalid or expired verification token' });
-    user.emailVerified = true;
-    user.emailVerificationTokenHash = undefined;
-    await user.save();
+    const result = await query(
+      \`UPDATE users SET email_verified = TRUE, email_verification_token_hash = NULL,
+         updated_at = NOW()
+       WHERE email_verification_token_hash = $1 RETURNING id\`,
+      [hash],
+    );
+    if (!result.rowCount) return res.status(400).json({ error: 'Invalid or expired verification token' });
     res.json({ verified: true, message: 'Email address verified.' });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/login', async (req, res, next) => {
   try {
     const parsed = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid email and password are required' });
-    const user = await User.findOne({ email: parsed.data.email.toLowerCase() });
+    const result = await query(\`SELECT \${userSelect}, password_hash AS "passwordHash"
+      FROM users WHERE email = $1 LIMIT 1\`, [parsed.data.email.toLowerCase()]);
+    const user = result.rows[0];
     if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    if (!user.active) {
-      return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
-    }
+    if (!user.active) return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
+    await query('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user._id]);
+    delete user.passwordHash;
     user.lastLoginAt = new Date();
-    await user.save();
-    const token = signToken(user);
     res.json({
-      token,
+      token: signToken(user),
       user: {
-        id: String(user._id),
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        emailVerified: user.emailVerified,
-        profileVerified: user.profileVerified,
-        institution: user.institution,
-        district: user.district,
-        bio: user.bio,
+        id: String(user._id), name: user.name, email: user.email, role: user.role,
+        emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        institution: user.institution, district: user.district, bio: user.bio,
       },
     });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/logout', requireAuth, async (req, res, next) => {
   try {
-    await RevokedSession.updateOne({ _id: req.sessionDigest }, { $set: { expiresAt: req.sessionExpiresAt } }, { upsert: true });
+    await query(
+      \`INSERT INTO revoked_sessions (session_digest, expires_at)
+       VALUES ($1, $2) ON CONFLICT (session_digest)
+       DO UPDATE SET expires_at = EXCLUDED.expires_at\`,
+      [req.sessionDigest, req.sessionExpiresAt],
+    );
     await recordAudit(req, 'USER_LOGOUT', 'User', req.user._id, 'Session ended');
     res.json({ loggedOut: true });
-  } catch (error) {
-    next(error);
-  }
+  } catch (e) { next(e); }
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res, next) => {
   try {
-    const fullUser = await User.findById(req.user._id).select(
-      '_id name email role active emailVerified profileVerified institution district bio qualifications researchAreas lastLoginAt createdAt'
+    const result = await query(\`SELECT \${userSelect} FROM users WHERE id = $1 LIMIT 1\`, [req.user._id]);
+    const user = result.rows[0];
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const areas = await query(
+      'SELECT research_area FROM user_research_areas WHERE user_id = $1 ORDER BY position, research_area',
+      [req.user._id],
     );
-    res.json({ user: fullUser });
-  } catch (e) {
-    next(e);
-  }
+    user.researchAreas = areas.rows.map((row) => row.research_area);
+    res.json({ user });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/auth/me', requireAuth, moderateFields(['bio']), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(2).max(120).optional(),
-        institution: z.string().max(200).optional(),
-        district: z.string().max(120).optional(),
-        bio: z.string().max(1000).optional(),
-        qualifications: z.string().max(500).optional(),
-        researchAreas: z.array(z.string().trim().max(80)).max(15).optional(),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(120).optional(),
+      institution: z.string().max(200).optional(),
+      district: z.string().max(120).optional(),
+      bio: z.string().max(1000).optional(),
+      qualifications: z.string().max(500).optional(),
+      researchAreas: z.array(z.string().trim().min(1).max(80)).max(15).optional(),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid profile update', details: parsed.error.issues });
-    const updated = await User.findByIdAndUpdate(req.user._id, parsed.data, { new: true }).select(
-      '_id name email role active emailVerified profileVerified institution district bio qualifications researchAreas'
+    const fields = {
+      name: 'name', institution: 'institution', district: 'district',
+      bio: 'bio', qualifications: 'qualifications',
+    };
+    const assignments = [];
+    const values = [];
+    for (const [key, column] of Object.entries(fields)) {
+      if (parsed.data[key] !== undefined) {
+        values.push(parsed.data[key]);
+        assignments.push(column + ' = $' + values.length);
+      }
+    }
+    if (assignments.length) {
+      values.push(req.user._id);
+      await query(
+        'UPDATE users SET ' + assignments.join(', ') + ', updated_at = NOW() WHERE id = $' + values.length,
+        values,
+      );
+    }
+    if (parsed.data.researchAreas !== undefined) {
+      const client = await (await import('./db.js')).pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM user_research_areas WHERE user_id = $1', [req.user._id]);
+        for (let i = 0; i < parsed.data.researchAreas.length; i++) {
+          await client.query(
+            'INSERT INTO user_research_areas (user_id, research_area, position) VALUES ($1,$2,$3)',
+            [req.user._id, parsed.data.researchAreas[i], i],
+          );
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally { client.release(); }
+    }
+    const result = await query(\`SELECT \${userSelect} FROM users WHERE id = $1\`, [req.user._id]);
+    const areas = await query(
+      'SELECT research_area FROM user_research_areas WHERE user_id = $1 ORDER BY position, research_area',
+      [req.user._id],
     );
-    res.json({ user: updated });
-  } catch (e) {
-    next(e);
-  }
+    res.json({ user: { ...result.rows[0], researchAreas: areas.rows.map((row) => row.research_area) } });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/forgot-password', async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').toLowerCase().trim();
     if (!email) return res.status(400).json({ error: 'Email is required' });
-    const user = await User.findOne({ email });
-    let resetTokenPreview;
-    if (user) {
-      const rawReset = crypto.randomBytes(24).toString('hex');
-      user.resetPasswordTokenHash = crypto.createHash('sha256').update(rawReset).digest('hex');
-      user.resetPasswordExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
-      await user.save();
-      if (config.nodeEnv !== 'production') resetTokenPreview = rawReset;
-    }
+    const rawReset = crypto.randomBytes(24).toString('hex');
+    const hash = crypto.createHash('sha256').update(rawReset).digest('hex');
+    const result = await query(
+      \`UPDATE users SET reset_password_token_hash = $1,
+         reset_password_expires_at = NOW() + INTERVAL '1 hour', updated_at = NOW()
+       WHERE email = $2 RETURNING id\`,
+      [hash, email],
+    );
     res.json({
       message: 'If an account exists for that email, password reset instructions have been issued.',
-      resetTokenPreview,
+      resetTokenPreview: result.rowCount && config.nodeEnv !== 'production' ? rawReset : undefined,
     });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/auth/reset-password', async (req, res, next) => {
   try {
-    const parsed = z
-      .object({ token: z.string().min(8), newPassword: z.string().min(8).max(200) })
-      .safeParse(req.body);
+    const parsed = z.object({ token: z.string().min(8), newPassword: z.string().min(8).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid reset token and new password (8+ chars) required' });
     const hash = crypto.createHash('sha256').update(parsed.data.token.trim()).digest('hex');
-    const user = await User.findOne({
-      resetPasswordTokenHash: hash,
-      resetPasswordExpiresAt: { $gt: new Date() },
-    }).select('+resetPasswordTokenHash +resetPasswordExpiresAt');
+    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
+    const result = await query(
+      \`UPDATE users SET password_hash = $1, reset_password_token_hash = NULL,
+         reset_password_expires_at = NULL, updated_at = NOW()
+       WHERE reset_password_token_hash = $2 AND reset_password_expires_at > NOW()
+       RETURNING id AS "_id", email\`,
+      [passwordHash, hash],
+    );
+    const user = result.rows[0];
     if (!user) return res.status(400).json({ error: 'Invalid or expired reset token' });
-    user.passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
-    user.resetPasswordTokenHash = undefined;
-    user.resetPasswordExpiresAt = undefined;
-    await user.save();
-    await recordAudit(req, 'PASSWORD_RESET', 'User', user._id, `Reset password for ${user.email}`);
+    await recordAudit(req, 'PASSWORD_RESET', 'User', user._id, \`Reset password for \${user.email}\`);
     res.json({ reset: true, message: 'Password updated. You can now sign in.' });
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 // --- PUBLIC ARTICLES & ISSUES ---
