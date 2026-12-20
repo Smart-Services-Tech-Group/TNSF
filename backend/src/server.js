@@ -905,110 +905,86 @@ const staffRoles = ['admin', 'super_admin', 'editor'];
 
 app.get('/api/admin/overview', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const [
-      usersCount,
-      articlesCount,
-      publishedArticlesCount,
-      pendingPostsCount,
-      videosCount,
-      opportunitiesCount,
-      journalsCount,
-      liveSessionsCount,
-      contestsCount,
-    ] = await Promise.all([
-      User.countDocuments(),
-      Article.countDocuments(),
-      Article.countDocuments({ status: 'published' }),
-      CommunityPost.countDocuments({ moderationStatus: 'pending' }),
-      ShortVideo.countDocuments(),
-      Opportunity.countDocuments(),
-      JournalEntry.countDocuments(),
-      LiveSession.countDocuments(),
-      Contest.countDocuments(),
-    ]);
-    res.json({
-      counts: {
-        users: usersCount,
-        articles: articlesCount,
-        publishedArticles: publishedArticlesCount,
-        pendingPosts: pendingPostsCount,
-        videos: videosCount,
-        opportunities: opportunitiesCount,
-        journals: journalsCount,
-        liveSessions: liveSessionsCount,
-        contests: contestsCount,
-      },
-    });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM users) AS users,
+        (SELECT COUNT(*)::int FROM articles) AS articles,
+        (SELECT COUNT(*)::int FROM articles WHERE status = 'published') AS "publishedArticles",
+        (SELECT COUNT(*)::int FROM community_posts WHERE moderation_status = 'pending') AS "pendingPosts",
+        (SELECT COUNT(*)::int FROM videos) AS videos,
+        (SELECT COUNT(*)::int FROM opportunities) AS opportunities,
+        (SELECT COUNT(*)::int FROM journal_entries) AS journals,
+        (SELECT COUNT(*)::int FROM live_sessions) AS "liveSessions",
+        (SELECT COUNT(*)::int FROM contests) AS contests`);
+    res.json({ counts: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/users', requireAuth, requireRole('admin', 'super_admin'), async (_req, res, next) => {
   try {
-    const items = await User.find()
-      .select('_id name email role active emailVerified profileVerified institution district qualifications lastLoginAt createdAt')
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", name, email, role, active,
+             email_verified AS "emailVerified", profile_verified AS "profileVerified",
+             institution, district, qualifications, last_login_at AS "lastLoginAt",
+             created_at AS "createdAt"
+        FROM users ORDER BY created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/admin/users', requireAuth, requireRole('super_admin'), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        name: z.string().trim().min(2).max(120),
-        email: z.string().email().max(254),
-        password: z.string().min(10).max(200),
-        role: z.enum(ACCOUNT_ROLES),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().email().max(254),
+      password: z.string().min(10).max(200),
+      role: z.enum(ACCOUNT_ROLES),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user creation data', details: parsed.error.issues });
     const email = parsed.data.email.toLowerCase();
-    if (await User.exists({ email })) return res.status(409).json({ error: 'Email already exists' });
-    const created = await User.create({
-      name: parsed.data.name,
-      email,
-      passwordHash: await bcrypt.hash(parsed.data.password, 12),
-      role: parsed.data.role,
-      active: true,
-      emailVerified: true,
-      profileVerified: true,
-    });
-    await recordAudit(req, 'SUPER_ADMIN_CREATE_USER', 'User', created._id, `Created ${email} with role ${created.role}`);
-    res.status(201).json({ user: { id: String(created._id), name: created.name, email: created.email, role: created.role } });
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const created = await query(`
+      INSERT INTO users (name, email, password_hash, role, active, email_verified, profile_verified)
+      VALUES ($1,$2,$3,$4,TRUE,TRUE,TRUE)
+      RETURNING id AS "_id", name, email, role`,
+      [parsed.data.name, email, passwordHash, parsed.data.role]);
+    const user = created.rows[0];
+    await recordAudit(req, 'SUPER_ADMIN_CREATE_USER', 'User', user._id, `Created ${email} with role ${user.role}`);
+    res.status(201).json({ user: { id: String(user._id), name: user.name, email: user.email, role: user.role } });
   } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'Email already exists' });
     next(e);
   }
 });
 
 app.patch('/api/admin/users/:id', requireAuth, requireRole('admin', 'super_admin'), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        role: z.enum(ACCOUNT_ROLES).optional(),
-        active: z.boolean().optional(),
-        profileVerified: z.boolean().optional(),
-        emailVerified: z.boolean().optional(),
-      })
-      .safeParse(req.body);
+    const parsed = z.object({
+      role: z.enum(ACCOUNT_ROLES).optional(),
+      active: z.boolean().optional(),
+      profileVerified: z.boolean().optional(),
+      emailVerified: z.boolean().optional(),
+    }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user update fields' });
     if ((parsed.data.role === 'super_admin' || parsed.data.role === 'admin') && req.user.role !== 'super_admin') {
       return res.status(403).json({ error: 'Only Super Admin can assign Admin or Super Admin roles' });
     }
-    const updated = await User.findByIdAndUpdate(req.params.id, parsed.data, { new: true }).select(
-      '_id name email role active emailVerified profileVerified'
-    );
-    if (!updated) return res.status(404).json({ error: 'User not found' });
-    await recordAudit(req, 'ADMIN_UPDATE_USER', 'User', updated._id, JSON.stringify(parsed.data));
-    res.json({ user: updated });
-  } catch (e) {
-    next(e);
-  }
+    const fields = { role: 'role', active: 'active', profileVerified: 'profile_verified', emailVerified: 'email_verified' };
+    const values = [], sets = [];
+    for (const [key, column] of Object.entries(fields)) {
+      if (parsed.data[key] !== undefined) { values.push(parsed.data[key]); sets.push(column + ' = $' + values.length); }
+    }
+    if (!sets.length) return res.status(400).json({ error: 'No user fields supplied' });
+    values.push(req.params.id);
+    const updated = await query(`
+      UPDATE users SET ${sets.join(', ')}, updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING id AS "_id", name, email, role, active,
+                 email_verified AS "emailVerified", profile_verified AS "profileVerified"`, values);
+    if (!updated.rowCount) return res.status(404).json({ error: 'User not found' });
+    await recordAudit(req, 'ADMIN_UPDATE_USER', 'User', updated.rows[0]._id, JSON.stringify(parsed.data));
+    res.json({ user: updated.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/articles', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
@@ -1132,50 +1108,65 @@ app.post('/api/admin/issues', requireAuth, requireRole(...staffRoles), moderateF
 
 app.get('/api/admin/community/posts', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await CommunityPost.find().sort({ createdAt: -1 }).limit(200).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT p.id AS "_id", p.title, p.body, p.topic, p.author_id AS "authorId",
+             p.author_name AS "authorName", p.author_role AS "authorRole",
+             p.author_verified AS "authorVerified", p.moderation_status AS "moderationStatus",
+             p.shares_count AS "sharesCount", p.created_at AS "createdAt",
+             (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS "likesCount",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('authorName', c.author_name, 'authorRole', c.author_role, 'body', c.body, 'createdAt', c.created_at) ORDER BY c.created_at)
+                       FROM post_comments c WHERE c.post_id = p.id), '[]'::jsonb) AS comments
+        FROM community_posts p ORDER BY p.created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/admin/community/posts/:id/moderate', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
   try {
     const status = req.body?.moderationStatus;
-    if (!['pending', 'approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid moderation status' });
-    }
-    const post = await CommunityPost.findByIdAndUpdate(req.params.id, { moderationStatus: status }, { new: true }).lean();
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-    await recordAudit(req, 'MODERATE_POST', 'CommunityPost', post._id, `status=${status}`);
-    res.json({ post });
-  } catch (e) {
-    next(e);
-  }
+    if (!['pending', 'approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid moderation status' });
+    const result = await query(`
+      UPDATE community_posts SET moderation_status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id AS "_id", title, body, topic, author_name AS "authorName",
+                 author_role AS "authorRole", moderation_status AS "moderationStatus",
+                 shares_count AS "sharesCount", created_at AS "createdAt"`, [req.params.id, status]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
+    await recordAudit(req, 'MODERATE_POST', 'CommunityPost', result.rows[0]._id, `status=${status}`);
+    res.json({ post: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get('/api/admin/videos', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await ShortVideo.find().sort({ createdAt: -1 }).limit(200).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", title, description, category, creator_id AS "creatorId",
+             creator_name AS "creatorName", creator_role AS "creatorRole",
+             video_url AS "videoUrl", storage_mode AS "storageMode",
+             moderation_status AS "moderationStatus", likes_count AS "likesCount",
+             shares_count AS "sharesCount", contest_id AS "contestId",
+             votes_count AS "votesCount", created_at AS "createdAt"
+        FROM videos ORDER BY created_at DESC LIMIT 200`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.patch('/api/admin/videos/:id/moderate', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
   try {
     const status = req.body?.moderationStatus;
-    if (!['pending', 'approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid video moderation status' });
-    }
-    const video = await ShortVideo.findByIdAndUpdate(req.params.id, { moderationStatus: status }, { new: true }).lean();
-    if (!video) return res.status(404).json({ error: 'Video not found' });
-    await recordAudit(req, 'MODERATE_VIDEO', 'ShortVideo', video._id, `status=${status}`);
-    res.json({ video });
-  } catch (e) {
-    next(e);
-  }
+    if (!['pending', 'approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid video moderation status' });
+    const result = await query(`
+      UPDATE videos SET moderation_status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id AS "_id", title, description, category, creator_name AS "creatorName",
+                 creator_role AS "creatorRole", video_url AS "videoUrl",
+                 moderation_status AS "moderationStatus", likes_count AS "likesCount",
+                 shares_count AS "sharesCount", contest_id AS "contestId",
+                 votes_count AS "votesCount", created_at AS "createdAt"`, [req.params.id, status]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
+    await recordAudit(req, 'MODERATE_VIDEO', 'ShortVideo', result.rows[0]._id, `status=${status}`);
+    res.json({ video: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'rules']), async (req, res, next) => {
@@ -1325,13 +1316,15 @@ app.post('/api/admin/notifications', requireAuth, requireRole(...staffRoles), mo
   }
 });
 
-app.get('/api/admin/audit-logs', requireAuth, requireRole('super_admin', 'admin'), async (_req, res, next) => {
+app.get('/api/admin/audit-logs', requireAuth, requireRole('admin', 'super_admin'), async (_req, res, next) => {
   try {
-    const items = await AuditLog.find().sort({ createdAt: -1 }).limit(150).lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT id AS "_id", actor_id AS "actorId", actor_email AS "actorEmail",
+             actor_role AS "actorRole", action, target_type AS "targetType",
+             target_id AS "targetId", details, created_at AS "createdAt"
+        FROM audit_logs ORDER BY created_at DESC LIMIT 150`);
+    res.json({ items: result.rows });
+  } catch (e) { next(e); }
 });
 
 app.post('/api/screening/check', requireAuth, requireRole(...staffRoles), rateLimit({windowMs:60000,limit:5}), async (req, res, next) => {
