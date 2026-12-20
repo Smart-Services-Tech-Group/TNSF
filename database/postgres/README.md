@@ -1,37 +1,44 @@
-# TNSF PostgreSQL foundation
+# TNSF PostgreSQL database
 
-This is an additive SQL foundation for the existing TNSF application. It does **not** switch the Express API from Mongoose to PostgreSQL yet, and it does not modify or delete MongoDB data.
+PostgreSQL 16 is the application's database. The Express API, authentication middleware, admin tools, seed scripts, screening, and Quetext cache now use PostgreSQL. Mongoose is not used by the runtime.
 
-## Included
-- `schema.sql`: normalized PostgreSQL schema for accounts, journal/issues/articles, community, science feed, opportunities, journal directory, live sessions, videos, contests, notifications, audit logs, revoked JWT sessions and Quetext scan tracking.
-- `docker-compose.yml`: standalone PostgreSQL 16 service with a named persistent volume and loopback-only port binding.
+## Files
 
-## Start a local PostgreSQL database
+- `schema.sql` — normalized SQL schema corresponding to the former MongoDB model fields, including related child tables and validation constraints.
+- `docker-compose.yml` — PostgreSQL 16 with a persistent named volume, loopback-only host port, health check, and private API network.
+- `MIGRATION.md` — export old MongoDB collections, apply the schema, import JSON data, and verify record counts.
 
-1. Install Docker Compose.
-2. Set a strong password in your shell (do not commit it):
-   ```sh
-   export POSTGRES_PASSWORD='replace-with-a-long-random-secret'
-   docker compose -f database/postgres/docker-compose.yml up -d
-   ```
-3. Apply the schema:
-   ```sh
-   docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf < database/postgres/schema.sql
-   ```
-4. Verify:
-   ```sh
-   docker compose -f database/postgres/docker-compose.yml exec postgres psql -U tnsf -d tnsf -c "\\dt"
-   ```
+## Start PostgreSQL on Windows
 
-Connection string for a local host process:
-`postgresql://tnsf:<password>@localhost:5432/tnsf?schema=public`
+From the repository root, set the password in PowerShell and start the database:
 
-## Migration safety and next steps
+```powershell
+$env:POSTGRES_PASSWORD = "your-existing-postgres-password"
+docker compose -f database/postgres/docker-compose.yml up -d
+```
 
-- Keep the existing `MONGODB_URI`, MongoDB service and upload volume intact while validating PostgreSQL.
-- The `legacy_mongo_id` columns preserve the original Mongo ObjectId strings during a future import. The importer must maintain an ObjectId-to-UUID map and import parent records before dependents.
-- Export a tested MongoDB backup before any data import. Compare source/destination row counts and verify password hashes, user roles, publication state, nested comments/reports, registration data, votes, and audit history.
-- Do not copy MongoDB ObjectIds directly into UUID columns. Generate UUIDs and retain the old IDs in `legacy_mongo_id`.
-- Do not deploy the API against this database yet: `backend/src/server.js`, `models.js`, `middleware.js`, `config.js` and both seed scripts still use Mongoose. A safe API migration needs a separate implementation and endpoint-by-endpoint tests before cutover.
-- The schema intentionally normalizes arrays and embedded records into child tables. Review unique-vote and like identity rules against the production business rules before migrating those rows.
-- The schema is designed for repeatable local initialization; it uses `IF NOT EXISTS` and named indexes. For production lifecycle management, introduce versioned migration files and a migration runner before deployment.
+Copy `backend/.env.example` to `backend/.env` and set `DATABASE_URL` to:
+
+```text
+postgresql://tnsf:URL_ENCODED_PASSWORD@localhost:5432/tnsf
+```
+
+Apply or re-apply the schema safely:
+
+```powershell
+Get-Content database/postgres/schema.sql -Raw | docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf
+```
+
+Check the connection:
+
+```powershell
+Set-Location backend
+npm.cmd install
+npm.cmd run db:check
+```
+
+## Data migration
+
+The SQL schema keeps each original MongoDB ObjectId in `legacy_mongo_id` and normalizes embedded arrays into child tables. To migrate existing MongoDB records, follow [MIGRATION.md](./MIGRATION.md). Keep the original MongoDB backup until the PostgreSQL row counts and application workflows are verified.
+
+Do not run `docker compose down -v`; it deletes the persistent PostgreSQL data volume.
