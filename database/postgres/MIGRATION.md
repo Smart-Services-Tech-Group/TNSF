@@ -45,7 +45,7 @@ Make sure PostgreSQL is running and `DATABASE_URL` is configured in `backend/.en
 
 ```powershell
 docker compose -f database/postgres/docker-compose.yml up -d
-docker exec -i tnsf-postgres psql -U tnsf -d tnsf < database/postgres/schema.sql
+Get-Content database/postgres/schema.sql -Raw | docker compose -f database/postgres/docker-compose.yml exec -T postgres psql -U tnsf -d tnsf
 ```
 
 If your PostgreSQL container has a different name, use the container name shown by `docker ps`. The schema is additive; it does not delete the MongoDB database.
@@ -54,8 +54,8 @@ If your PostgreSQL container has a different name, use the container name shown 
 
 ```powershell
 Set-Location backend
-npm install
-npm run db:import-mongo-json
+npm.cmd install
+npm.cmd run db:import-mongo-json
 ```
 
 The importer reads `backend/mongo-export/*.json`, preserves original MongoDB ObjectIds in `legacy_mongo_id`, and maps references between users, issues, articles, posts, sessions, contests, videos, notifications, and audit logs.
@@ -63,13 +63,13 @@ The importer reads `backend/mongo-export/*.json`, preserves original MongoDB Obj
 You can pass a different export directory:
 
 ```powershell
-npm run db:import-mongo-json -- "D:\path\to\mongo-export"
+npm.cmd run db:import-mongo-json -- "D:\path\to\mongo-export"
 ```
 
 ## 4. Verify
 
 ```powershell
-npm run db:check
+npm.cmd run db:check
 node --check src/server.js
 node --check src/scripts/importMongoJson.js
 node --test
