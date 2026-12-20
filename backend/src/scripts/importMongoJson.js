@@ -123,7 +123,7 @@ async function importCommunityPosts() {
   }
 }
 async function importSimple(filename,table,mapper) {
-  for(const d of await readCollection(filename)){await upsert(table,legacy(d),mapper(d));imported++;}
+  for(const d of await readCollection(filename)){await upsert(table,legacy(d),await mapper(d));imported++;}
 }
 async function importSessions() {
   for(const d of await readCollection('liveSessions.json')){
@@ -190,7 +190,7 @@ try {
   await importContests();
   await importVideos();
   await importSimple('notifications.json','notifications',d=>({title:text(d.title,'Notification'),message:text(d.message),audience_role:text(d.audienceRole,'all'),category:text(d.category,'announcement'),link_url:text(d.linkUrl),created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()}));
-  await importSimple('auditLogs.json','audit_logs',async d=>({actor_email:text(d.actorEmail,'system'),actor_role:text(d.actorRole,'system'),action:text(d.action),target_type:text(d.targetType),target_id:text(d.targetId),details:text(d.details),created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()}));
+  await importSimple('auditLogs.json','audit_logs',async d=>({actor_id:await lookup('users',d.actorId),actor_email:text(d.actorEmail,'system'),actor_role:text(d.actorRole,'system'),action:text(d.action),target_type:text(d.targetType),target_id:text(d.targetId),details:text(d.details),created_at:dateOf(d.createdAt)||new Date(),updated_at:dateOf(d.updatedAt)||new Date()}));
   await importRevokedSessions();
   console.log(`MongoDB export import finished. Processed ${imported} source records.`);
 } catch (error) {
