@@ -30,7 +30,6 @@ const postgresScanStore = {
         [_id, expiresAt],
       );
     } catch (error) {
-      if (error.code === '23505') error.code = 11000;
       throw error;
     }
     return {
@@ -82,7 +81,7 @@ export async function scanQuetext({ owner, title, text }, {
       try {
         saved = await store.create({ _id: hash, expiresAt: new Date(Date.now() + 120000) });
       } catch (error) {
-        if (error.code === 11000 || error.code === '23505') return { status: 'pending' };
+        if (error.code === '23505') return { status: 'pending' };
         throw error;
       }
       const result = await request('', { method: 'POST', body: JSON.stringify({ title, text }) });
