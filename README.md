@@ -4,7 +4,7 @@ Independent district project adapted from the supplied ZIP, inspired by https://
 ## Windows / VS Code setup
 1. Install Node.js 22 LTS, npm, Docker Desktop, and PostgreSQL 16 support through Docker. Extract this archive and open the folder containing this README in VS Code.
 2. In PowerShell run `Copy-Item backend/.env.example backend/.env`. Set DATABASE_URL to your local PostgreSQL connection, and set ADMIN_EMAIL, ADMIN_PASSWORD (14+ characters), and JWT_SECRET (32+ characters). Generate a secret using `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`. Never publish .env.
-3. Set `$env:POSTGRES_PASSWORD` in PowerShell, then run `docker compose up -d --build` from the project root. Run `npm run setup` and `npm run seed:admin`. Optionally `npm run seed:demo` for sample content only.
+3. Set `$env:POSTGRES_PASSWORD` in PowerShell, start the existing PostgreSQL service with `docker compose -f database/postgres/docker-compose.yml up -d`, then run `docker compose up -d --build` for the API. Run `npm run setup` and `npm run seed:admin`. Optionally `npm run seed:demo` for sample content only.
 4. Open two terminals in the same project root: `npm run api` and `npm run frontend`. API health: http://localhost:8000/api/health (dbConnected should be true). Public: http://localhost:5173. Admin: http://localhost:5173/admin. Login with your configured admin credentials.
 5. Run `npm test` and `npm run build`. Production frontend output: frontend/dist. Set VITE_API_BASE to deployed API URL ending in /api before building the frontend, set backend CORS URLs to the same deployed frontend origin (no /admin path), use HTTPS, secure PostgreSQL and persistent uploads.
 
@@ -36,7 +36,7 @@ Local archive screening runs without a key. Editors can select Include a Quetext
 Single React/Vite frontend (5173), public at / and admin at /admin -> Express API (8000) -> PostgreSQL 16. Admin screening -> local comparison -> optional Quetext scan -> report. Existing roles, journal articles, posts, videos, contests, opportunities, live sessions retained. Public and admin modules live in frontend/src/public and frontend/src/admin with separate styles loaded only for their respective routes. Both share a single package, Vite server and production build. Configure SPA fallback to index.html for /admin and /article/* on your hosting service. Netlify and Vercel fallback files are included.
 
 ## Docker alternative
-After setting backend/.env and `$env:POSTGRES_PASSWORD`, `docker compose up -d --build` starts PostgreSQL and API; `docker compose exec api node src/scripts/seedAdmin.js` seeds admin. Run the frontend dev server locally after npm setup. Docker uses persistent volumes. Do not expose PostgreSQL publicly.
+After setting backend/.env and `$env:POSTGRES_PASSWORD`, run `docker compose -f database/postgres/docker-compose.yml up -d` to start PostgreSQL, then `docker compose up -d --build` to start the API; `docker compose exec api node src/scripts/seedAdmin.js` seeds admin. Run the frontend dev server locally after npm setup. Docker uses persistent volumes. Do not expose PostgreSQL publicly.
 
 ## Member uploads and access
 
