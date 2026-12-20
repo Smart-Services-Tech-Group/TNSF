@@ -1,27 +1,46 @@
 import { createHash } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { config } from './config.js';
-import { AuditLog, RevokedSession, User } from './models.js';
+import { query } from './db.js';
 
 export async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     if (!token) return res.status(401).json({ error: 'Authentication required' });
-    const payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'], issuer: 'tnsf-science-platform-api', audience: 'tnsf-platform' });
+
+    const payload = jwt.verify(token, config.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: 'tnsf-science-platform-api',
+      audience: 'tnsf-platform',
+    });
+
     req.sessionDigest = createHash('sha256').update(token).digest('hex');
     req.sessionExpiresAt = new Date(payload.exp * 1000);
-    if (await RevokedSession.exists({ _id: req.sessionDigest })) {
-      return res.status(401).json({ error: 'Session ended' });
-    }
-    const user = await User.findById(payload.sub).select(
-      '_id name email role active emailVerified profileVerified institution district'
+
+    const revoked = await query(
+      'SELECT 1 FROM revoked_sessions WHERE session_digest = $1 AND expires_at > NOW()',
+      [req.sessionDigest],
     );
+    if (revoked.rowCount) return res.status(401).json({ error: 'Session ended' });
+
+    const result = await query(
+      `SELECT id AS "_id", name, email, role, active,
+              email_verified AS "emailVerified",
+              profile_verified AS "profileVerified",
+              institution, district
+         FROM users
+        WHERE id = $1
+        LIMIT 1`,
+      [payload.sub],
+    );
+    const user = result.rows[0];
     if (!user || !user.active) {
       return res.status(401).json({ error: 'Account unavailable or suspended' });
     }
+
     req.user = user;
-    next();
+    return next();
   } catch {
     return res.status(401).json({ error: 'Invalid or expired session' });
   }
@@ -33,20 +52,25 @@ export const requireRole = (...roles) => (req, res, next) => {
   if (!roles.includes(req.user.role)) {
     return res.status(403).json({ error: 'Insufficient permissions for this action' });
   }
-  next();
+  return next();
 };
 
 export async function recordAudit(req, action, targetType, targetId = '', details = '') {
   try {
-    await AuditLog.create({
-      actorId: req?.user?._id || null,
-      actorEmail: req?.user?.email || 'anonymous',
-      actorRole: req?.user?.role || 'guest',
-      action,
-      targetType,
-      targetId: String(targetId || ''),
-      details: String(details || '').slice(0, 1000),
-    });
+    await query(
+      `INSERT INTO audit_logs
+        (actor_id, actor_email, actor_role, action, target_type, target_id, details)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        req?.user?._id || null,
+        req?.user?.email || 'anonymous',
+        req?.user?.role || 'guest',
+        action,
+        targetType,
+        String(targetId || ''),
+        String(details || '').slice(0, 1000),
+      ],
+    );
   } catch (err) {
     console.warn('[audit] Failed to persist audit log:', err.message);
   }
