@@ -354,3 +354,17 @@ ALTER TABLE video_reports ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
 CREATE UNIQUE INDEX IF NOT EXISTS video_reports_legacy_id_uq ON video_reports(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
 ALTER TABLE session_registrations ADD COLUMN IF NOT EXISTS legacy_mongo_id VARCHAR(24);
 CREATE UNIQUE INDEX IF NOT EXISTS session_registrations_legacy_id_uq ON session_registrations(legacy_mongo_id) WHERE legacy_mongo_id IS NOT NULL;
+
+-- Match fields that had no maximum length in the original Mongoose models.
+ALTER TABLE notifications ALTER COLUMN audience_role TYPE TEXT;
+ALTER TABLE notifications ALTER COLUMN category TYPE TEXT;
+ALTER TABLE audit_logs ALTER COLUMN actor_role TYPE TEXT;
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_slug_length_check;
+ALTER TABLE articles ADD CONSTRAINT articles_slug_length_check CHECK (char_length(slug) <= 180);
+ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_slug_lowercase_check;
+ALTER TABLE articles ADD CONSTRAINT articles_slug_lowercase_check CHECK (slug = lower(slug));
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_lowercase_check;
+ALTER TABLE users ADD CONSTRAINT users_email_lowercase_check CHECK (email = lower(email));
+ALTER TABLE article_authors DROP CONSTRAINT IF EXISTS article_authors_affiliation_length_check;
+ALTER TABLE article_authors ADD CONSTRAINT article_authors_affiliation_length_check
+  CHECK (affiliation IS NULL OR char_length(affiliation) <= 250);
