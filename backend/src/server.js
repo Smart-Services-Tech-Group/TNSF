@@ -989,16 +989,25 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole('admin', 'super_admin
 
 app.get('/api/admin/articles', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
   try {
-    const items = await Article.find()
-      .select('-fullText')
-      .populate('issue', 'title magazine volume issueNumber year')
-      .sort({ updatedAt: -1 })
-      .limit(200)
-      .lean();
-    res.json({ items });
-  } catch (e) {
-    next(e);
-  }
+    const result = await query(`
+      SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract,
+             a.issue_id AS issue, a.published_at AS "publishedAt", a.pdf_url AS "pdfUrl",
+             a.doi, a.license, a.status, a.created_by AS "createdBy",
+             a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+             CASE WHEN i.id IS NULL THEN NULL ELSE jsonb_build_object(
+               '_id', i.id, 'title', i.title, 'magazine', i.magazine,
+               'volume', i.volume, 'issueNumber', i.issue_number, 'year', i.year
+             ) END AS issue_details,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('name', au.name, 'affiliation', au.affiliation, 'email', au.email) ORDER BY au.position)
+                       FROM article_authors au WHERE au.article_id = a.id), '[]'::jsonb) AS authors,
+             COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
+                       FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
+             COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+        FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
+       ORDER BY a.updated_at DESC LIMIT 200`);
+    res.json({ items: result.rows.map(({ issue_details, ...article }) => ({ ...article, issue: issue_details })) });
+  } catch (e) { next(e); }
 });
 
 const articleSchema = z.object({
@@ -1028,82 +1037,128 @@ const articleSchema = z.object({
 });
 
 app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'abstract', 'fullText']), async (req, res, next) => {
+  const client = await pool.connect();
   try {
     const parsed = articleSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid article data', details: parsed.error.issues });
-    if (await Article.exists({ slug: parsed.data.slug })) return res.status(409).json({ error: 'Slug already exists' });
-    const data = {
-      ...parsed.data,
-      issue: parsed.data.issue || null,
-      publishedAt: parsed.data.status === 'published' ? (parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date()) : null,
-      createdBy: req.user._id,
-    };
-    const article = await Article.create(data);
-    await recordAudit(req, 'CREATE_ARTICLE', 'Article', article._id, article.title);
-    res.status(201).json({ article: await Article.findById(article._id).select('-fullText').lean() });
+    const d = parsed.data;
+    await client.query('BEGIN');
+    const inserted = await client.query(`
+      INSERT INTO articles
+        (title, slug, category, abstract, full_text, issue_id, published_at, pdf_url, doi, license, status, created_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      RETURNING id AS "_id", title, slug, category, abstract, issue_id AS issue,
+                published_at AS "publishedAt", pdf_url AS "pdfUrl", doi, license,
+                status, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [d.title, d.slug, d.category, d.abstract, d.fullText, d.issue || null,
+       d.status === 'published' ? (d.publishedAt ? new Date(d.publishedAt) : new Date()) : null,
+       d.pdfUrl || null, d.doi || null, d.license || null, d.status, req.user._id]);
+    const id = inserted.rows[0]._id;
+    for (let i = 0; i < d.authors.length; i++) {
+      const a = d.authors[i];
+      await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
+        [id, a.name, a.affiliation || '', a.email || '', i]);
+    }
+    for (const keyword of d.keywords) await client.query('INSERT INTO article_keywords (article_id,keyword) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, keyword]);
+    for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [id, d.references[i], i]);
+    await client.query('COMMIT');
+    await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, d.title);
+    res.status(201).json({ article: inserted.rows[0] });
   } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (e.code === '23505') return res.status(409).json({ error: e.constraint?.includes('slug') ? 'Slug already exists' : 'Duplicate article data' });
     next(e);
-  }
+  } finally { client.release(); }
 });
 
 const objectId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 app.patch('/api/admin/articles/:id', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'abstract', 'fullText']), async (req, res, next) => {
+  const client = await pool.connect();
   try {
     if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
     const parsed = articleSchema.partial().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid article data', details: parsed.error.issues });
-    const data = { ...parsed.data };
-    if (data.status === 'published' && !data.publishedAt) data.publishedAt = new Date();
-    if (data.issue === '') data.issue = null;
-    const article = await Article.findByIdAndUpdate(req.params.id, data, { new: true, runValidators: true })
-      .select('-fullText')
-      .lean();
-    if (!article) return res.status(404).json({ error: 'Article not found' });
-    await recordAudit(req, 'UPDATE_ARTICLE', 'Article', article._id, `status=${article.status}`);
-    res.json({ article });
+    const d = parsed.data;
+    const map = { title:'title', slug:'slug', category:'category', abstract:'abstract', fullText:'full_text',
+      issue:'issue_id', publishedAt:'published_at', pdfUrl:'pdf_url', doi:'doi', license:'license', status:'status' };
+    const values = [], sets = [];
+    for (const [key, column] of Object.entries(map)) {
+      if (d[key] !== undefined) {
+        let value = d[key];
+        if (key === 'issue' && !value) value = null;
+        if (key === 'publishedAt' && value) value = new Date(value);
+        values.push(value);
+        sets.push(column + ' = $' + values.length);
+      }
+    }
+    if (d.status === 'published' && d.publishedAt === undefined) sets.push("published_at = COALESCE(published_at, NOW())");
+    values.push(req.params.id);
+    await client.query('BEGIN');
+    const updated = await client.query(`
+      UPDATE articles SET ${sets.length ? sets.join(', ') + ', ' : ''}updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING id AS "_id", title, slug, category, abstract, issue_id AS issue,
+                 published_at AS "publishedAt", pdf_url AS "pdfUrl", doi, license,
+                 status, created_at AS "createdAt", updated_at AS "updatedAt"`, values);
+    if (!updated.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Article not found' }); }
+    if (d.authors !== undefined) {
+      await client.query('DELETE FROM article_authors WHERE article_id = $1', [req.params.id]);
+      for (let i = 0; i < d.authors.length; i++) {
+        const a = d.authors[i];
+        await client.query('INSERT INTO article_authors (article_id,name,affiliation,email,position) VALUES ($1,$2,$3,$4,$5)',
+          [req.params.id, a.name, a.affiliation || '', a.email || '', i]);
+      }
+    }
+    if (d.keywords !== undefined) {
+      await client.query('DELETE FROM article_keywords WHERE article_id = $1', [req.params.id]);
+      for (const keyword of d.keywords) await client.query('INSERT INTO article_keywords (article_id,keyword) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, keyword]);
+    }
+    if (d.references !== undefined) {
+      await client.query('DELETE FROM article_references WHERE article_id = $1', [req.params.id]);
+      for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [req.params.id, d.references[i], i]);
+    }
+    await client.query('COMMIT');
+    await recordAudit(req, 'UPDATE_ARTICLE', 'Article', req.params.id, `status=${updated.rows[0].status}`);
+    res.json({ article: updated.rows[0] });
   } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
     next(e);
-  }
+  } finally { client.release(); }
 });
 
 app.delete('/api/admin/articles/:id', requireAuth, requireRole('admin', 'super_admin'), async (req, res, next) => {
   try {
     if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
-    const item = await Article.findByIdAndDelete(req.params.id);
-    if (!item) return res.status(404).json({ error: 'Article not found' });
-    await recordAudit(req, 'DELETE_ARTICLE', 'Article', req.params.id, item.title);
+    const item = await query('DELETE FROM articles WHERE id = $1 RETURNING id, title', [req.params.id]);
+    if (!item.rowCount) return res.status(404).json({ error: 'Article not found' });
+    await recordAudit(req, 'DELETE_ARTICLE', 'Article', req.params.id, item.rows[0].title);
     res.status(204).end();
-  } catch (e) {
-    next(e);
-  }
+  } catch (e) { next(e); }
 });
 
 app.post('/api/admin/issues', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'description']), async (req, res, next) => {
   try {
-    const parsed = z
-      .object({
-        title: z.string().min(3).max(240),
-        magazine: z.string().max(120).optional().default('TNSF E-Journal'),
-        volume: z.number().int().min(1),
-        issueNumber: z.number().int().min(1),
-        year: z.number().int().min(1900).max(2200),
-        publishedAt: z.string().optional().nullable(),
-        coverImageUrl: z.string().max(500).optional().or(z.literal('')),
-        pdfUrl: z.string().max(500).optional().or(z.literal('')),
-        description: z.string().max(3000).optional(),
-        status: z.enum(['draft', 'published', 'archived']).optional().default('published'),
-      })
-      .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid issue data', details: parsed.error.issues });
-    const issue = await Issue.create({
-      ...parsed.data,
-      publishedAt: parsed.data.publishedAt ? new Date(parsed.data.publishedAt) : new Date(),
-    });
-    await recordAudit(req, 'CREATE_ISSUE', 'Issue', issue._id, issue.title);
-    res.status(201).json({ issue });
-  } catch (e) {
-    next(e);
-  }
+    const parsed = z.object({
+      title:z.string().min(3).max(240), magazine:z.string().max(120).optional().default('TNSF E-Journal'),
+      volume:z.number().int().min(1), issueNumber:z.number().int().min(1),
+      year:z.number().int().min(1900).max(2200), publishedAt:z.string().optional().nullable(),
+      coverImageUrl:z.string().max(500).optional().or(z.literal('')),
+      pdfUrl:z.string().max(500).optional().or(z.literal('')),
+      description:z.string().max(3000).optional(), status:z.enum(['draft','published','archived']).optional().default('published')
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error:'Invalid issue data', details:parsed.error.issues });
+    const d=parsed.data;
+    const result=await query(`
+      INSERT INTO issues (title,magazine,volume,issue_number,year,published_at,cover_image_url,pdf_url,description,status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      RETURNING id AS "_id",title,magazine,volume,issue_number AS "issueNumber",year,
+                published_at AS "publishedAt",cover_image_url AS "coverImageUrl",
+                pdf_url AS "pdfUrl",description,status,created_at AS "createdAt",updated_at AS "updatedAt"`,
+      [d.title,d.magazine,d.volume,d.issueNumber,d.year,d.publishedAt?new Date(d.publishedAt):new Date(),
+       d.coverImageUrl||'',d.pdfUrl||'',d.description||'',d.status]);
+    await recordAudit(req,'CREATE_ISSUE','Issue',result.rows[0]._id,result.rows[0].title);
+    res.status(201).json({issue:result.rows[0]});
+  } catch(e) { if(e.code==='23505') return res.status(409).json({error:'This issue number already exists for that volume and year'}); next(e); }
 });
 
 app.get('/api/admin/community/posts', requireAuth, requireRole(...staffRoles), async (_req, res, next) => {
