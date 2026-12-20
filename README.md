@@ -3,11 +3,11 @@ Independent district project adapted from the supplied ZIP, inspired by https://
 
 ## Windows / VS Code setup
 1. Install Node.js 22 LTS, npm, Docker Desktop, and PostgreSQL 16 support through Docker. Extract this archive and open the folder containing this README in VS Code.
+2. In PowerShell run `Copy-Item backend/.env.example backend/.env`. Set `DATABASE_URL` in `backend/.env` to your local PostgreSQL connection (URL-encode special characters in the password), and set `ADMIN_EMAIL`, `ADMIN_PASSWORD` (14+ characters), and `JWT_SECRET` (32+ characters). Generate a secret using `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`. Never publish `.env`.
 3. Set `$env:POSTGRES_PASSWORD` in PowerShell and start PostgreSQL with `docker compose -f database/postgres/docker-compose.yml up -d`. Run `npm run setup`, then `npm run seed:admin`. Optionally run `npm run seed:demo` for sample content only.
-4. Open two terminals in the project root: run `npm run api` in one and `npm run frontend` in the other. API health: http://localhost:8000/api/health (`dbConnected` should be true). Public: http://localhost:5173. Admin: http://localhost:5173/admin.
+4. Open two terminals in the project root: run `npm run api` in one and `npm run frontend` in the other. API health: http://localhost:8000/api/health (`dbConnected` should be true). Public: http://localhost:5173. Admin: http://localhost:5173/admin. Login with your configured admin credentials.
 For a containerized API instead of `npm run api`, set `$env:DATABASE_URL = "postgresql://tnsf:$([uri]::EscapeDataString($env:POSTGRES_PASSWORD))@postgres:5432/tnsf"` in the Docker terminal and run `docker compose up -d --build`. Do not run both API modes at once.
-4. Open two terminals in the same project root: `npm run api` and `npm run frontend`. API health: http://localhost:8000/api/health (dbConnected should be true). Public: http://localhost:5173. Admin: http://localhost:5173/admin. Login with your configured admin credentials.
-5. Run `npm test` and `npm run build`. Production frontend output: frontend/dist. Set VITE_API_BASE to deployed API URL ending in /api before building the frontend, set backend CORS URLs to the same deployed frontend origin (no /admin path), use HTTPS, secure PostgreSQL and persistent uploads.
+5. Run `npm test` and `npm run build`. Production frontend output: `frontend/dist`. Set `VITE_API_BASE` to the deployed API URL ending in `/api` before building the frontend, set backend CORS URLs to the same deployed frontend origin (no `/admin` path), use HTTPS, secure PostgreSQL and persistent uploads.
 
 ## Online originality check for student journals
 
