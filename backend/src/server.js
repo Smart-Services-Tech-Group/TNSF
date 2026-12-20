@@ -579,7 +579,7 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
     const category = String(req.body?.category || 'Physics').trim();
     const creatorName = memberName(req);
     const creatorRole = req.user.role;
-    const contestId = req.body?.contestId && /^[a-f\d]{24}$/i.test(req.body.contestId) ? req.body.contestId : null;
+    const contestId = req.body?.contestId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.contestId) ? req.body.contestId : null;
 
     let videoUrl = String(req.body?.videoUrl || '').trim();
     let storageMode = 'external_url';
@@ -703,7 +703,7 @@ app.get('/api/contests', async (_req, res, next) => {
 app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
   try {
     const submissionId = String(req.body?.submissionId || '');
-    if (!/^[a-f\d]{24}$/i.test(submissionId)) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionId)) {
       return res.status(400).json({ error: 'Valid submissionId is required' });
     }
     const contest = await Contest.findById(req.params.id);
@@ -996,7 +996,7 @@ const articleSchema = z.object({
     .min(1)
     .max(30),
   keywords: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
-  issue: z.string().regex(/^[a-f\d]{24}$/i).optional().nullable(),
+  issue: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).optional().nullable(),
   publishedAt: z.string().optional().nullable(),
   pdfUrl: z.string().max(500).optional().or(z.literal('')).nullable(),
   doi: z.string().max(200).optional().or(z.literal('')),
@@ -1025,7 +1025,7 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
   }
 });
 
-const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+const objectId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 app.patch('/api/admin/articles/:id', requireAuth, requireRole(...staffRoles), moderateFields(['title', 'abstract', 'fullText']), async (req, res, next) => {
   try {
     if (!objectId.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid article id' });
