@@ -57,14 +57,14 @@ export function interpretReport(data, id) {
   const match = data.matches[0];
   const url = match?.source?.url;
   return { status: 'match', score, phrase: String(match?.input_text_match || '').slice(0, 300),
-    url: typeof url === 'string' && /^https?:\\/\\//i.test(url) ? url : undefined };
+    url: typeof url === 'string' && /^https?:\/\//i.test(url) ? url : undefined };
 }
 
 export async function scanQuetext({ owner, title, text }, {
   key = process.env.QUETEXT_API_KEY, store = postgresScanStore, fetcher = fetch, pause = delay,
 } = {}) {
   if (!key?.trim()) return { status: 'unavailable' };
-  if (text.trim().split(/\\s+/u).length > 50000) return { status: 'too_long' };
+  if (text.trim().split(/\s+/u).length > 50000) return { status: 'too_long' };
   const hash = crypto.createHash('sha256').update(JSON.stringify([owner, title, text])).digest('hex');
   async function request(path, options) {
     const response = await fetcher('https://www.quetext.com/api/v2/report' + path, {
