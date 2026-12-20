@@ -1,13 +1,51 @@
 import crypto from 'node:crypto';
-import mongoose from 'mongoose';
 import { setTimeout as delay } from 'node:timers/promises';
+import { query } from './db.js';
 
-// A unique reservation prevents simultaneous retries from starting two paid scans.
-const Scan = mongoose.model('QuetextScan', new mongoose.Schema({
-  _id: String,
-  reportId: String,
-  expiresAt: { type: Date, expires: 0 },
-}));
+// The PostgreSQL primary key reserves one scan per content hash across API instances.
+const postgresScanStore = {
+  async findById(hash) {
+    const result = await query(
+      'SELECT content_hash, report_id, expires_at FROM quetext_scans WHERE content_hash = $1 AND expires_at > NOW()',
+      [hash],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      _id: row.content_hash,
+      reportId: row.report_id,
+      expiresAt: row.expires_at,
+      async save() {
+        await query(
+          'UPDATE quetext_scans SET report_id = $2, expires_at = $3 WHERE content_hash = $1',
+          [this._id, this.reportId, this.expiresAt],
+        );
+      },
+    };
+  },
+  async create({ _id, expiresAt }) {
+    try {
+      await query(
+        'INSERT INTO quetext_scans (content_hash, expires_at) VALUES ($1, $2)',
+        [_id, expiresAt],
+      );
+    } catch (error) {
+      if (error.code === '23505') error.code = 11000;
+      throw error;
+    }
+    return {
+      _id,
+      reportId: null,
+      expiresAt,
+      async save() {
+        await query(
+          'UPDATE quetext_scans SET report_id = $2, expires_at = $3 WHERE content_hash = $1',
+          [this._id, this.reportId, this.expiresAt],
+        );
+      },
+    };
+  },
+};
 
 export function interpretReport(data, id) {
   if (String(data?.id) !== id) throw new Error('Unexpected report ID');
@@ -23,7 +61,7 @@ export function interpretReport(data, id) {
 }
 
 export async function scanQuetext({ owner, title, text }, {
-  key = process.env.QUETEXT_API_KEY, store = Scan, fetcher = fetch, pause = delay,
+  key = process.env.QUETEXT_API_KEY, store = postgresScanStore, fetcher = fetch, pause = delay,
 } = {}) {
   if (!key?.trim()) return { status: 'unavailable' };
   if (text.trim().split(/\s+/u).length > 50000) return { status: 'too_long' };
@@ -44,7 +82,7 @@ export async function scanQuetext({ owner, title, text }, {
       try {
         saved = await store.create({ _id: hash, expiresAt: new Date(Date.now() + 120000) });
       } catch (error) {
-        if (error.code === 11000) return { status: 'pending' };
+        if (error.code === 11000 || error.code === '23505') return { status: 'pending' };
         throw error;
       }
       const result = await request('', { method: 'POST', body: JSON.stringify({ title, text }) });
