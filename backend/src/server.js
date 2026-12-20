@@ -422,7 +422,7 @@ app.get('/api/articles', async (req, res, next) => {
              COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
                        FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
              COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
-                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS "references"
         FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
        WHERE ${whereSql}
        ORDER BY a.published_at DESC NULLS LAST, a.id DESC
@@ -455,12 +455,20 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
       sourceUrl: report.url,
     });
     if (report.status !== 'clear') return res.status(503).json({ error: 'Quetext check unavailable. Publication is on hold. Check the account key or word quota and retry.' });
-    const article = await Article.create({
-      ...data, slug: 'journal-' + crypto.randomUUID(), status: 'published', memberPublication: true,
-      publishedAt: new Date(), createdBy: req.user._id, authors: [{ name: memberName(req) }],
-      submissionKey: contentKey(data.fullText),
-    });
-    res.status(201).json({ slug: article.slug, message: 'Journal article published.' });
+    const slug = 'journal-' + crypto.randomUUID();
+    const created = await query(`
+      WITH inserted AS (
+        INSERT INTO articles
+          (title, slug, category, abstract, full_text, status, member_publication,
+           published_at, created_by, submission_key)
+        VALUES ($1, $2, 'Science', $3, $4, 'published', TRUE, NOW(), $5, $6)
+        RETURNING id, slug
+      )
+      INSERT INTO article_authors (article_id, name, position)
+      SELECT id, $7, 0 FROM inserted
+      RETURNING article_id, (SELECT slug FROM inserted) AS slug`,
+      [data.title, slug, data.abstract, data.fullText, req.user._id, contentKey(data.fullText), memberName(req)]);
+    res.status(201).json({ slug: created.rows[0].slug, message: 'Journal article published.' });
   } catch (error) { next(error); }
 });
 
@@ -480,7 +488,7 @@ app.get('/api/articles/:slug', async (req, res, next) => {
              COALESCE((SELECT jsonb_agg(k.keyword ORDER BY k.keyword)
                        FROM article_keywords k WHERE k.article_id = a.id), '[]'::jsonb) AS keywords,
              COALESCE((SELECT jsonb_agg(r.reference_text ORDER BY r.position)
-                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS references
+                       FROM article_references r WHERE r.article_id = a.id), '[]'::jsonb) AS "references"
         FROM articles a LEFT JOIN issues i ON i.id = a.issue_id
        WHERE a.slug = $1 AND a.status = 'published' LIMIT 1`, [req.params.slug]);
     const article = result.rows[0];
@@ -590,13 +598,13 @@ app.get('/api/live-sessions', async (_req, res, next) => {
 app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) => {
   try {
     const { name, email, role } = req.user;
-    const session = await LiveSession.findByIdAndUpdate(
-      req.params.id,
-      { $push: { registeredAttendees: { name, email, role } } },
-      { new: true }
-    ).lean();
-    if (!session) return res.status(404).json({ error: 'Session not found' });
-    res.json({ registered: true, attendeeCount: session.registeredAttendees?.length || 1 });
+    const inserted = await query(`
+      INSERT INTO session_registrations (session_id, name, email, role)
+      SELECT id, $2, $3, $4 FROM live_sessions WHERE id = $1
+      RETURNING session_id`, [req.params.id, name, email, role]);
+    if (!inserted.rowCount) return res.status(404).json({ error: 'Session not found' });
+    const count = await query('SELECT COUNT(*)::int AS count FROM session_registrations WHERE session_id = $1', [req.params.id]);
+    res.json({ registered: true, attendeeCount: count.rows[0].count });
   } catch (e) {
     next(e);
   }
@@ -654,24 +662,21 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
       await fs.promises.rename(req.file.path, destination);
       req.file.path = destination;
     }
-    const created = await ShortVideo.create({
-      submissionKey: contentKey(title + ' ' + description),
-      title,
-      description,
-      category,
-      creatorId: req.user._id,
-      creatorName,
-      creatorRole,
-      videoUrl,
-      storageMode,
-      contestId,
-      moderationStatus: 'approved',
-    });
+    const created = await query(`
+      INSERT INTO videos
+        (submission_key, title, description, category, creator_id, creator_name,
+         creator_role, video_url, storage_mode, contest_id, moderation_status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'approved')
+      RETURNING id AS "_id", title, description, category, creator_id AS "creatorId",
+                creator_name AS "creatorName", creator_role AS "creatorRole",
+                video_url AS "videoUrl", storage_mode AS "storageMode",
+                moderation_status AS "moderationStatus", likes_count AS "likesCount",
+                shares_count AS "sharesCount", contest_id AS "contestId",
+                votes_count AS "votesCount", created_at AS "createdAt"`,
+      [contentKey(title + ' ' + description), title, description, category, req.user._id,
+       creatorName, creatorRole, videoUrl, storageMode, contestId]);
     saved = true;
-    res.status(201).json({
-      video: created,
-      message: 'Video published.',
-    });
+    res.status(201).json({ video: created.rows[0], message: 'Video published.' });
   } catch (e) {
     next(e);
   } finally {
