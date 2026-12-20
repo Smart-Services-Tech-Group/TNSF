@@ -36,7 +36,7 @@ Local archive screening runs without a key. Editors can select Include a Quetext
 Single React/Vite frontend (5173), public at / and admin at /admin -> Express API (8000) -> PostgreSQL 16. Admin screening -> local comparison -> optional Quetext scan -> report. Existing roles, journal articles, posts, videos, contests, opportunities, live sessions retained. Public and admin modules live in frontend/src/public and frontend/src/admin with separate styles loaded only for their respective routes. Both share a single package, Vite server and production build. Configure SPA fallback to index.html for /admin and /article/* on your hosting service. Netlify and Vercel fallback files are included.
 
 ## Docker alternative
-After setting backend/.env and `$env:POSTGRES_PASSWORD`, `docker compose up -d --build` starts PostgreSQL and API; `docker compose exec api node src/scripts/seedAdmin.js` seeds admin. Run the frontend dev server locally after npm setup. Docker uses persistent volumes. Do not expose MongoDB publicly.
+After setting backend/.env and `$env:POSTGRES_PASSWORD`, `docker compose up -d --build` starts PostgreSQL and API; `docker compose exec api node src/scripts/seedAdmin.js` seeds admin. Run the frontend dev server locally after npm setup. Docker uses persistent volumes. Do not expose PostgreSQL publicly.
 
 ## Member uploads and access
 
