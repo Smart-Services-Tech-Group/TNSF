@@ -8,8 +8,7 @@
     "start": "node src/server.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
     "seed:demo": "node src/scripts/seedDemo.js",
-    "db:check": "node src/scripts/checkDatabase.js",
-    "db:import-mongo-json": "node src/scripts/importMongoJson.js"
+    "db:check": "node src/scripts/checkDatabase.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
