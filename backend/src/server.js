@@ -837,18 +837,13 @@ app.post('/api/community/posts', requireAuth, async (req, res, next) => {
 app.post('/api/community/posts/:id/like', requireAuth, async (req, res, next) => {
   try {
     const key = voterKey(req);
-    const result = await query(`
-      WITH removed AS (
-        DELETE FROM post_likes WHERE post_id = $1 AND voter_key = $2 RETURNING 1
-      ), added AS (
-        INSERT INTO post_likes (post_id, voter_key)
-        SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM removed)
-        ON CONFLICT DO NOTHING RETURNING 1
-      )
-      SELECT (SELECT COUNT(*)::int FROM post_likes WHERE post_id = $1) AS "likesCount",
-             EXISTS(SELECT 1 FROM community_posts WHERE id = $1) AS exists`, [req.params.id, key]);
-    if (!result.rows[0].exists) return res.status(404).json({ error: 'Post not found' });
-    res.json({ likesCount: result.rows[0].likesCount });
+    const post = await query('SELECT id FROM community_posts WHERE id = $1', [req.params.id]);
+    if (!post.rowCount) return res.status(404).json({ error: 'Post not found' });
+    const prior = await query('SELECT 1 FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
+    if (prior.rowCount) await query('DELETE FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
+    else await query('INSERT INTO post_likes (post_id, voter_key) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, key]);
+    const count = await query('SELECT COUNT(*)::int AS "likesCount" FROM post_likes WHERE post_id = $1', [req.params.id]);
+    res.json(count.rows[0]);
   } catch (e) { next(e); }
 });
 
