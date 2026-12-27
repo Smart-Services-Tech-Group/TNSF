@@ -14,3 +14,8 @@ test('uploaded dictionary handles words and phrases from all three lists', () =>
     assert.equal(filter('start ' + word + ' end').text, 'start end');
   }
 });
+test('scientific unit symbols L and W are allowed as whole words', () => {
+  assert.deepEqual(filter('The vessel holds 2 L of water.'), { text: 'The vessel holds 2 L of water.', removed: 0 });
+  assert.deepEqual(filter('The lamp draws 60 W of power.'), { text: 'The lamp draws 60 W of power.', removed: 0 });
+  assert.equal(filter('Hello FUCK world').removed, 1);
+});

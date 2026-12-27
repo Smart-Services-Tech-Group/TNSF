@@ -36,3 +36,29 @@ test('submits full text once and resumes same report through pending, failure an
 test('missing credentials hold publication', async () => {
   assert.equal((await scanQuetext(submission,{key:''})).status,'unavailable');
 });
+test('expired reservation is reclaimed while an active concurrent scan returns pending', async () => {
+  let posts = 0;
+  const fetcher = async (url, opts) => {
+    if (opts.method === 'POST') {
+      posts++;
+      return Response.json({ status: true, data: { id: 'abc' } });
+    }
+    return Response.json({ status: true, data: complete });
+  };
+  // Two requests both saw an expired row; only one create() call wins the reservation.
+  let createCalls = 0;
+  const store = {
+    findById: async () => null,
+    create: async row => {
+      createCalls++;
+      if (createCalls > 1) return null;
+      return { ...row, reportId: null, save: async () => {} };
+    },
+  };
+  const options = { key: 'fixture', store, pause: async () => {}, fetcher };
+  const [first, second] = await Promise.all([scanQuetext(submission, options), scanQuetext(submission, options)]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, ['clear', 'pending']);
+  assert.equal(createCalls, 2);
+  assert.equal(posts, 1);
+});

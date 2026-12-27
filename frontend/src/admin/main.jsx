@@ -23,6 +23,7 @@ import ProgramsPanel from './ProgramsPanel.jsx';
 import PressPanel from './PressPanel.jsx';
 import HomepagePanel from './HomepagePanel.jsx';
 import Pagination, { usePagination } from '../components/Pagination.jsx';
+import { dateOnlyToUtc, istLocalDateTimeToUtc } from './dateUtils.js';
 
 const API = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
 
@@ -644,7 +645,7 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/contests', { method: 'POST', body: JSON.stringify(contestForm) });
+                await api('/admin/contests', { method: 'POST', body: JSON.stringify({ ...contestForm, deadline: dateOnlyToUtc(contestForm.deadline) }) });
                 setContestForm({ title: '', category: 'Science Experiments', rules: '', deadline: '' });
                 setNotice('Contest created.');
                 loadAll(token);
@@ -663,7 +664,7 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/opportunities', { method: 'POST', body: JSON.stringify(oppForm) });
+                await api('/admin/opportunities', { method: 'POST', body: JSON.stringify({ ...oppForm, deadline: dateOnlyToUtc(oppForm.deadline) }) });
                 setOppForm({ title: '', organization: '', type: 'Government Exam', eligibility: '', deadline: '', applyUrl: '' });
                 setNotice('Opportunity saved.');
                 loadAll(token);
@@ -703,7 +704,7 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/live-sessions', { method: 'POST', body: JSON.stringify(liveForm) });
+                await api('/admin/live-sessions', { method: 'POST', body: JSON.stringify({ ...liveForm, scheduledAt: istLocalDateTimeToUtc(liveForm.scheduledAt) }) });
                 setLiveForm({ title: '', speaker: '', sessionType: 'Live Webinar', scheduledAt: '', streamUrl: '' });
                 setNotice('Live session scheduled.');
                 loadAll(token);

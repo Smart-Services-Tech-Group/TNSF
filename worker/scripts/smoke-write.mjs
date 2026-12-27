@@ -127,6 +127,8 @@ const pubArt = await req('GET', `/api/articles/${slug}`);
 check('public article by slug after publish', pubArt.status === 200 && pubArt.json?.article?.status === 'published' && pubArt.json?.article?.authors?.[0]?.name === 'New Author' && JSON.stringify(pubArt.json?.article?.keywords) === JSON.stringify(['updated']) && JSON.stringify(pubArt.json?.article?.references) === JSON.stringify(['Only ref']), pubArt.text);
 const approveArt = await req('PATCH', `/api/admin/articles/${artId}/approve`, { token: admin, body: { note: 'QA approve' } });
 check('approve article', approveArt.status === 200 && approveArt.json?.article?.status === 'published' && approveArt.json?.article?.publishedAt, approveArt.text);
+const articleSearch = await req('GET', `/api/articles?limit=12&q=${encodeURIComponent('Worker QA Article Updated')}`);
+check('public article list/search returns published article with ordered keywords', articleSearch.status === 200 && articleSearch.json?.items?.some(a => a._id === artId && JSON.stringify(a.keywords) === JSON.stringify(['updated'])), articleSearch.text.slice(0, 300));
 const rejectArt = await req('PATCH', `/api/admin/articles/${artId}/reject`, { token: admin, body: { note: 'QA reject' } });
 check('reject article', rejectArt.status === 200 && rejectArt.json?.article?.status === 'rejected' && rejectArt.json?.article?.reviewNote === 'QA reject', rejectArt.text);
 const rejectedPublic = await req('GET', `/api/articles/${slug}`);
@@ -247,6 +249,8 @@ if (tickerId) await req('DELETE', `/api/admin/ticker-headlines/${tickerId}`, { t
 const postCreate = await req('POST', '/api/community/posts', { token: user, body: { title: 'QA Community Post', body: 'This is a QA community post body for testing.', topic: 'General Science' } });
 check('create community post', postCreate.status === 201 && UUID_RE.test(postCreate.json?.post?._id || '') && postCreate.json?.post?.authorVerified === false && postCreate.json?.post?.likesCount === 0, postCreate.text);
 const postId = postCreate.json?.post?._id;
+const unitPost = await req('POST', '/api/community/posts', { token: user, body: { title: 'QA Unit Symbols', body: 'The vessel holds 2 L of water and the lamp draws 60 W of power.', topic: 'General Science' } });
+check('community post accepts L and W unit symbols', unitPost.status === 201 && unitPost.json?.post?.body?.includes('2 L of water'), unitPost.text);
 const like1 = await req('POST', `/api/community/posts/${postId}/like`, { token: user, body: {}, headers: { 'x-forwarded-for': '198.51.100.21', 'user-agent': 'qa-agent-1' } });
 const like2 = await req('POST', `/api/community/posts/${postId}/like`, { token: user, body: {}, headers: { 'x-forwarded-for': '198.51.100.21', 'user-agent': 'qa-agent-1' } });
 const like3 = await req('POST', `/api/community/posts/${postId}/like`, { token: user, body: {}, headers: { 'x-forwarded-for': '198.51.100.21', 'user-agent': 'qa-agent-1' } });
@@ -304,6 +308,10 @@ check('create contest 201', contestCreate.status === 201 && UUID_RE.test(contest
 const contestId = contestCreate.json?.contest?._id;
 const contestBad = await req('POST', '/api/admin/contests', { token: admin, body: { title: 'QA Contest Bad' } });
 check('invalid contest 400', contestBad.status === 400, contestBad.text);
+const contestDateOnly = await req('POST', '/api/admin/contests', { token: admin, body: { title: 'QA Contest Date Only', category: 'Science Experiments', rules: 'These are QA rules for a date-only deadline.', deadline: '2027-07-10', status: 'open' } });
+check('contest accepts date-only deadline as IST end of day', contestDateOnly.status === 201 && contestDateOnly.json?.contest?.deadline === '2027-07-10T18:29:59.999Z', contestDateOnly.text);
+const contestInvalidDate = await req('POST', '/api/admin/contests', { token: admin, body: { title: 'QA Contest Invalid Date', category: 'Science Experiments', rules: 'These are QA rules for an invalid deadline.', deadline: '2027-02-30', status: 'open' } });
+check('contest rejects invalid calendar date 400', contestInvalidDate.status === 400, contestInvalidDate.text);
 const entry = await req('POST', '/api/videos', { token: user, body: { title: 'QA Contest Entry', description: 'Contest video entry description', videoUrl: 'https://example.com/entry.mp4', category: 'Physics', contestId } });
 check('contest entry video 201', entry.status === 201 && entry.json?.video?.contestId === contestId, entry.text);
 const entryId = entry.json?.video?._id;
@@ -328,6 +336,12 @@ check('create live session', sessionCreate.status === 201 && UUID_RE.test(sessio
 const sessionId = sessionCreate.json?.session?._id;
 const reg = await req('POST', `/api/live-sessions/${sessionId}/register`, { token: user, body: {} });
 check('register for live session', reg.status === 200 && reg.json?.registered === true && reg.json?.attendeeCount === 1, reg.text);
+const regAgain = await req('POST', `/api/live-sessions/${sessionId}/register`, { token: user, body: {} });
+check('duplicate live registration keeps attendee count', regAgain.status === 200 && regAgain.json?.registered === true && regAgain.json?.alreadyRegistered === true && regAgain.json?.attendeeCount === 1, regAgain.text);
+const regStaff = await req('POST', `/api/live-sessions/${sessionId}/register`, { token: staffLogin.json?.token, body: {} });
+check('second member increments live attendee count', regStaff.status === 200 && regStaff.json?.attendeeCount === 2, regStaff.text);
+const sessionLocal = await req('POST', '/api/admin/live-sessions', { token: admin, body: { title: 'QA Live IST Session', speaker: 'QA Speaker', sessionType: 'Live Webinar', scheduledAt: '2027-07-10T15:30', description: 'QA IST session description' } });
+check('live session accepts IST local datetime', sessionLocal.status === 201 && sessionLocal.json?.session?.scheduledAt === '2027-07-10T10:00:00.000Z', sessionLocal.text);
 const regMissing = await req('POST', `/api/live-sessions/${crypto.randomUUID()}/register`, { token: user, body: {} });
 check('register missing session 404', regMissing.status === 404, regMissing.text);
 
@@ -342,6 +356,8 @@ const journalCreate = await req('POST', '/api/admin/journals', { token: admin, b
 check('create journal entry', journalCreate.status === 201 && journalCreate.json?.item?.name === 'QA Journal of Testing', journalCreate.text);
 const oppCreate = await req('POST', '/api/admin/opportunities', { token: admin, body: { title: 'QA Research Fellowship', organization: 'QA Org', type: 'Fellowship', eligibility: 'MSc graduates', deadline: iso(86400000), location: 'India', applyUrl: 'https://example.com/apply', summary: 'QA opportunity summary' } });
 check('create opportunity', oppCreate.status === 201 && oppCreate.json?.item?.title === 'QA Research Fellowship', oppCreate.text);
+const oppDateOnly = await req('POST', '/api/admin/opportunities', { token: admin, body: { title: 'QA Fellowship Date Only', organization: 'QA Org', type: 'Fellowship', eligibility: 'MSc graduates', deadline: '2027-08-15', location: 'India', applyUrl: 'https://example.com/apply-date', summary: 'QA opportunity date-only summary' } });
+check('opportunity accepts date-only deadline as IST end of day', oppDateOnly.status === 201 && oppDateOnly.json?.item?.deadline === '2027-08-15T18:29:59.999Z', oppDateOnly.text);
 const opList = await req('GET', '/api/opportunities');
 check('admin opportunity visible in public list', opList.json?.items?.some(i => i.title === 'QA Research Fellowship' && i.sourceType === 'admin'), '');
 const scienceCreate = await req('POST', '/api/admin/science-feed', { token: admin, body: { title: 'QA Science Update', summary: 'QA science summary text for testing.', category: 'Research', publisher: 'QA Publisher', sourceUrl: 'https://example.com/science', publishedAt: iso(), trending: true } });

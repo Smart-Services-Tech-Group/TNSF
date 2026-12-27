@@ -23,19 +23,23 @@ const postgresScanStore = {
       },
     };
   },
+  // Reclaim an expired reservation atomically; an active reservation keeps its pending scan.
   async create({ _id, expiresAt }) {
-    try {
-      await query(
-        'INSERT INTO quetext_scans (content_hash, expires_at) VALUES ($1, $2)',
-        [_id, expiresAt],
-      );
-    } catch (error) {
-      throw error;
-    }
+    const result = await query(
+      `INSERT INTO quetext_scans (content_hash, expires_at)
+       VALUES ($1, $2)
+       ON CONFLICT (content_hash) DO UPDATE
+         SET report_id = NULL, expires_at = EXCLUDED.expires_at, created_at = NOW()
+         WHERE quetext_scans.expires_at <= NOW()
+       RETURNING content_hash, report_id, expires_at`,
+      [_id, expiresAt],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
     return {
-      _id,
-      reportId: null,
-      expiresAt,
+      _id: row.content_hash,
+      reportId: row.report_id,
+      expiresAt: row.expires_at,
       async save() {
         await query(
           'UPDATE quetext_scans SET report_id = $2, expires_at = $3 WHERE content_hash = $1',
@@ -84,6 +88,7 @@ export async function scanQuetext({ owner, title, text }, {
         if (error.code === '23505') return { status: 'pending' };
         throw error;
       }
+      if (!saved) return { status: 'pending' };
       const result = await request('', { method: 'POST', body: JSON.stringify({ title, text }) });
       if (!['number', 'string'].includes(typeof result.id) || !String(result.id).trim()) throw new Error('Missing report ID');
       saved.reportId = String(result.id);

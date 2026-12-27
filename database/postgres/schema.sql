@@ -193,12 +193,37 @@ CREATE TABLE IF NOT EXISTS live_sessions (
 CREATE TABLE IF NOT EXISTS session_registrations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+  member_id UUID REFERENCES users(id) ON DELETE CASCADE,
   name TEXT,
   email TEXT,
   role TEXT,
   registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS session_registrations_session_idx ON session_registrations(session_id);
+
+-- Add one-registration-per-member-per-session uniqueness.
+ALTER TABLE session_registrations ADD COLUMN IF NOT EXISTS member_id UUID REFERENCES users(id) ON DELETE CASCADE;
+UPDATE session_registrations r
+   SET member_id = u.id
+  FROM users u
+ WHERE r.member_id IS NULL
+   AND r.email IS NOT NULL
+   AND lower(r.email) = lower(u.email);
+-- Reconcile legacy duplicate registrations, keeping the earliest row per session/member.
+DELETE FROM session_registrations
+ WHERE id IN (
+   SELECT id FROM (
+     SELECT id,
+            ROW_NUMBER() OVER (
+              PARTITION BY session_id, member_id
+              ORDER BY registered_at ASC, id ASC
+            ) AS row_number
+       FROM session_registrations
+      WHERE member_id IS NOT NULL
+   ) ranked
+    WHERE row_number > 1
+ );
+CREATE UNIQUE INDEX IF NOT EXISTS session_registrations_session_member_key ON session_registrations(session_id, member_id);
 
 CREATE TABLE IF NOT EXISTS contests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

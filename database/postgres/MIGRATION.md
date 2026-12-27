@@ -37,6 +37,12 @@ Keep the existing PostgreSQL data volume and environment settings. Apply only th
 
 Re-apply `database/postgres/schema.sql`: it is additive and idempotent. It adds `review_note`, `reviewed_by` and `reviewed_at` to `articles`, expands the article status constraint with `pending_approval` and `rejected`, and creates `programs`, `student_projects`, `press_releases`, `history_timeline`, `forum_members`, `academy_profiles` and `ticker_headlines`. Existing member journal articles that were already published remain published. New member journal submissions are stored as `pending_approval` and stay hidden from public APIs until an admin, super admin or editor approves them in **Admin Dashboard → Journal Approvals**. The schema no longer inserts the placeholder **Dr. Anu Keerthana Academy** profile; add real verified academy profiles from **Admin Dashboard → Homepage & Academy**. Older databases that already have the placeholder can remove it with `npm run cleanup:demo`.
 
+### Regression fixes update (admin dates, Quetext retries, session registrations, unit symbols)
+
+Re-apply `database/postgres/schema.sql` (safe to run repeatedly) before deploying the matching API code. It adds `session_registrations.member_id`, backfills it by matching email to `users`, removes duplicate registrations for the same session and member (keeping the earliest row), and creates the `session_registrations_session_member_key` unique index used by `POST /api/live-sessions/:id/register`. Apply the schema before deploying the API because the registration route relies on this index.
+
+No other schema change is required: `quetext_scans` already has a primary key on `content_hash`, and expired reservations are now reclaimed atomically by the API.
+
 ### Live external feeds update
 
 Re-apply `database/postgres/schema.sql` (safe to run repeatedly). It adds:

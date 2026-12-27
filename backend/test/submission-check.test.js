@@ -16,3 +16,7 @@ test('checks short complete fields and keeps field boundaries intact', () => {
   assert.equal(check.matches('Classroom soil observation!'), true);
   assert.equal(check.matches('An amber sample classroom soil observation worksheet'), false);
 });
+test('unit symbols L and W are accepted in manuscript text', () => {
+  const check = prepareCheck({ title: 'Lab report', body: 'The vessel holds 2 L of water and the lamp draws 60 W of power.' }, ['body']);
+  assert.equal(check.error, undefined);
+});
