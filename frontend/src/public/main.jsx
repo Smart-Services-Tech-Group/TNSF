@@ -1531,7 +1531,7 @@ function App() {
         )}
 
         {/* PHASE 6: JOBS & GOVERNMENT EXAMS */}
-        {(activeView === 'all' || activeView === 'opportunities') && (
+        {activeView === 'opportunities' && (
           <section className="section" id="opportunities">
             <div className="section-head">
               <div>
@@ -1661,7 +1661,7 @@ function App() {
         )}
 
         {/* PHASE 7: SCIENCE JOURNALS DIRECTORY */}
-        {(activeView === 'all' || activeView === 'journals') && (
+        {activeView === 'journals' && (
           <section className="section section-alt" id="journals">
             <div className="section-head">
               <div>
@@ -1723,7 +1723,7 @@ function App() {
         )}
 
         {/* PHASE 9: COMMUNITY & POST VERIFICATION */}
-        {(activeView === 'all' || activeView === 'community') && (
+        {activeView === 'community' && (
           <section className="section" id="community">
             <div className="section-head">
               <div>
@@ -1833,21 +1833,21 @@ function App() {
         )}
 
         {/* PHASE 10 & 11: TNSF LIVE (separate page) & LEARN/QUIZ (separate page) */}
-        {(activeView === 'all' || activeView === 'live' || activeView === 'learn') && (
-          <section className="section section-alt" id={activeView === 'all' ? 'live-and-learn' : activeView === 'live' ? 'live-page' : 'learn-page'}>
+        {(activeView === 'live' || activeView === 'learn') && (
+          <section className="section section-alt" id={activeView === 'live' ? 'live-page' : 'learn-page'}>
             <div className="section-head">
               <div>
                 <p className="eyebrow">
-                  {activeView === 'live' ? 'TNSF LIVE WEBINARS & SESSIONS' : activeView === 'learn' ? 'EDUCATION THROUGH ENTERTAINMENT' : 'TNSF LIVE & INTERACTIVE SCIENCE LEARNING'}
+                  {activeView === 'live' ? 'TNSF LIVE WEBINARS & SESSIONS' : 'EDUCATION THROUGH ENTERTAINMENT'}
                 </p>
                 <h2>
-                  {activeView === 'live' ? 'TNSF Live Sessions & Registration' : activeView === 'learn' ? 'Learn & Interactive Science Quiz' : 'Webinars, Seminars & Interactive Science Quiz'}
+                  {activeView === 'live' ? 'TNSF Live Sessions & Registration' : 'Learn & Interactive Science Quiz'}
                 </h2>
               </div>
             </div>
 
-            <div className={activeView === 'all' ? 'grid-2' : ''} style={activeView === 'all' ? { marginBottom: 24 } : undefined}>
-              {(activeView === 'all' || activeView === 'live') && (
+            <div>
+              {activeView === 'live' && (
               <div className="card">
                 <span className="tag"><Tv size={12} /> TNSF LIVE SCHEDULE</span>
                 <h3>Sessions &amp; Registration</h3>
@@ -1882,7 +1882,7 @@ function App() {
               </div>
               )}
 
-              {(activeView === 'all' || activeView === 'learn') && (
+              {activeView === 'learn' && (
               <div className="card">
                 <span className="tag"><Sparkles size={12} /> EDUCATION THROUGH ENTERTAINMENT</span>
                 <h3>Interactive Science Concept Quiz</h3>
@@ -1921,21 +1921,21 @@ function App() {
         )}
 
         {/* PHASE 12 & 13: SHORT EDUCATIONAL VIDEOS (separate page) & CONTESTS (separate page) */}
-        {(activeView === 'all' || activeView === 'videos' || activeView === 'contests') && (
-          <section className="section" id={activeView === 'all' ? 'videos-and-contests' : activeView === 'videos' ? 'videos-page' : 'contests-page'}>
+        {(activeView === 'videos' || activeView === 'contests') && (
+          <section className="section" id={activeView === 'videos' ? 'videos-page' : 'contests-page'}>
             <div className="section-head">
               <div>
                 <p className="eyebrow">
-                  {activeView === 'videos' ? 'SHORT EDUCATIONAL VIDEOS' : activeView === 'contests' ? 'EDUCATIONAL VIDEO CONTESTS' : 'SHORT EDUCATIONAL VIDEOS & VIDEO CONTESTS'}
+                  {activeView === 'videos' ? 'SHORT EDUCATIONAL VIDEOS' : 'EDUCATIONAL VIDEO CONTESTS'}
                 </p>
                 <h2>
-                  {activeView === 'videos' ? 'Short Educational Video Feed & YouTube Submissions' : activeView === 'contests' ? 'Educational Video Contests & Leaderboard' : 'Short Science Videos & Contest Leaderboard'}
+                  {activeView === 'videos' ? 'Short Educational Video Feed & YouTube Submissions' : 'Educational Video Contests & Leaderboard'}
                 </h2>
                 <p className="muted">Videos publish when their title and description pass the text checks. Only YouTube links are accepted; audio and footage are outside the scope of these checks.</p>
               </div>
             </div>
 
-            {(activeView === 'all' || activeView === 'videos') && (<>
+            {activeView === 'videos' && (<>
             {currentUser ? (<form className="form-card" id="video-submit-form" onSubmit={submitShortVideo}>
               <h3>Submit an Educational Short Video (YouTube Link)</h3>
               <div className="form-grid">
@@ -2048,14 +2048,12 @@ function App() {
             </>)}
 
             {/* CONTESTS & LEADERBOARD */}
-            {(activeView === 'all' || activeView === 'contests') && (
-            <div style={{ marginTop: activeView === 'all' ? 28 : 0 }}>
-              {activeView === 'contests' && (
-                <p className="muted" style={{ marginBottom: 12 }}>
-                  To enter a contest, submit a YouTube short video from the Short Videos page and select the contest there.{' '}
-                  <button type="button" className="chip-btn" onClick={() => navigateView('videos')}>Go to Short Videos <ArrowUpRight size={12} /></button>
-                </p>
-              )}
+            {activeView === 'contests' && (
+            <div>
+              <p className="muted" style={{ marginBottom: 12 }}>
+                To enter a contest, submit a YouTube short video from the Short Videos page and select the contest there.{' '}
+                <button type="button" className="chip-btn" onClick={() => navigateView('videos')}>Go to Short Videos <ArrowUpRight size={12} /></button>
+              </p>
               <h3>Educational Video Contests &amp; Leaderboard</h3>
               {contestMsg && <p className="ok-msg">{contestMsg}</p>}
               <div className="grid-2">
