@@ -78,10 +78,7 @@ button { cursor: pointer; }
 }
 .brand { display: flex; align-items: center; gap: 12px; color: var(--navy); }
 .brand:hover { text-decoration: none; }
-.seal {
-  width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--navy);
-  display: grid; place-items: center; background: var(--navy-light); color: var(--navy); flex-shrink: 0;
-}
+.brand-logo { height: 60px; width: auto; flex-shrink: 0; display: block; }
 .brand b { display: block; font-size: 17px; font-weight: 800; line-height: 1.2; }
 .brand small { display: block; font-size: 12px; color: var(--muted); }
 .brand small.brand-tamil { color: var(--navy); font-size: 13px; font-weight: 600; }
@@ -163,6 +160,18 @@ button { cursor: pointer; }
   font-size: 13px;
 }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.signin-prompt { margin-bottom: 16px; }
+.opp-card { padding: 14px 16px; gap: 6px; }
+.opp-card h3 { font-size: 15.5px; line-height: 1.35; }
+.opp-card p { font-size: 13.5px; line-height: 1.5; }
+.opp-card .card-foot { padding-top: 8px; }
+.opp-summary p { color: var(--muted); margin: 0; }
+.more-btn {
+  background: none; border: none; padding: 0; margin-top: 2px;
+  color: var(--navy); font-size: 13px; font-weight: 700; text-decoration: underline;
+  align-self: flex-start;
+}
+.more-btn:hover { color: var(--navy-dark); }
 .chip-btn {
   background: var(--white); border: 1px solid var(--border); border-radius: 3px;
   padding: 5px 10px; font-size: 12px; font-weight: 600; color: var(--navy);

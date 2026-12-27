@@ -234,6 +234,7 @@ function App() {
   const [opportunityFeed, setOpportunityFeed] = useState({ configured: false, ok: false, stale: false });
   const [oppType, setOppType] = useState('All');
   const [oppQuery, setOppQuery] = useState('');
+  const [expandedOpps, setExpandedOpps] = useState({});
 
   const [journals, setJournals] = useState([]);
   const [journalScope, setJournalScope] = useState('All');
@@ -722,23 +723,6 @@ function App() {
     setAuthOpen(true);
   }
 
-  function startContribution(view, anchorId, actionLabel = 'contribute') {
-    navigateView(view);
-    if (!currentUser) {
-      setAuthMode('login');
-      setAuthStatus({ error: '', info: `Sign in to ${actionLabel}.`, previewToken: '' });
-      setAuthOpen(true);
-      return;
-    }
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const target = document.getElementById(anchorId);
-        target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        target?.querySelector?.('input:not([type="hidden"]), textarea, select')?.focus?.({ preventScroll: true });
-      });
-    });
-  }
-
   async function memberRequest(url, options) {
     if (!token || !currentUser) {
       openMemberLogin();
@@ -1000,7 +984,7 @@ function App() {
             style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left' }}
             onClick={() => navigateView('all')}
           >
-            <span className="seal"><Microscope size={22} /></span>
+            <img className="brand-logo" src="/tnsf-logo.png" alt="Tamil Nadu Science Forum logo" />
             <span>
               <b>TNSF COIMBATORE</b>
               <small>{OFFICIAL_TNSF.taglineEn}</small>
@@ -1098,9 +1082,6 @@ function App() {
                 <a className="btn secondary" href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">
                   tnsf.co.in <ExternalLink size={15} />
                 </a>
-                <button type="button" className="btn ghost" onClick={() => document.getElementById('contribute')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
-                  <Upload size={15} /> Contribute / Upload
-                </button>
               </div>
             </div>
             <div className="hero-panel">
@@ -1112,53 +1093,6 @@ function App() {
                 <div className="kpi-box"><b>{renderKpi(scienceStats.indexedJournals || journals.length)}</b><span>Science Journals</span></div>
                 <div className="kpi-box"><b>{renderKpi(scienceStats.totalFeedItems || scienceFeed.length)}</b><span>Science Feed Items</span></div>
                 <div className="kpi-box"><b>{renderKpi(videos.length)}</b><span>Short Videos</span></div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {activeView === 'all' && (
-          <section id="contribute" className="section">
-            <div className="section-head">
-              <div>
-                <p className="eyebrow">CONTRIBUTE TO TNSF</p>
-                <h2>Share an Article, Post or Short Video</h2>
-                <p className="muted">Sign in as a member to submit a journal article, start a community discussion, or share a YouTube science short video.</p>
-              </div>
-            </div>
-            <div className="grid-3">
-              <div className="card">
-                <span className="tag"><FileText size={12} /> ARTICLE / JOURNAL</span>
-                <h3>Submit an Article or Manuscript</h3>
-                <p>Share research notes, science essays or educational manuscripts for review and publication.</p>
-                <div className="card-foot">
-                  <span>Journal submission</span>
-                  <button type="button" className="chip-btn" onClick={() => startContribution('journals', 'journal-submission', 'submit an article')}>
-                    <Upload size={12} /> Contribute Article
-                  </button>
-                </div>
-              </div>
-              <div className="card">
-                <span className="tag"><MessageSquare size={12} /> COMMUNITY POST</span>
-                <h3>Start a Science Discussion</h3>
-                <p>Publish an educational post, experiment observation or question for the community.</p>
-                <div className="card-foot">
-                  <span>Community post</span>
-                  <button type="button" className="chip-btn" onClick={() => startContribution('community', 'community-post-form', 'create a post')}>
-                    <Upload size={12} /> Create Post
-                  </button>
-                </div>
-              </div>
-              <div className="card">
-                <span className="tag"><Video size={12} /> SHORT VIDEO</span>
-                <h3>Share a YouTube Short Video</h3>
-                <p>Submit a YouTube link to an educational short video for the video feed and contests.</p>
-                <div className="card-foot">
-                  <span>YouTube link only</span>
-                  <button type="button" className="chip-btn" onClick={() => startContribution('videos', 'video-submit-form', 'submit a short video')}>
-                    <Upload size={12} /> Share Video
-                  </button>
-                </div>
               </div>
             </div>
           </section>
@@ -1671,8 +1605,12 @@ function App() {
             <div className="grid-3">
               {initialLoading ? (
                 <LoadingNotice label="Loading opportunities…" />
-              ) : pagedOpportunities.pageItems.map((op) => (
-                <article className="card" key={op._id}>
+              ) : pagedOpportunities.pageItems.map((op) => {
+                const oppText = String(op.summary || 'Official notification').trim();
+                const oppLong = oppText.length > 140;
+                const oppExpanded = !!expandedOpps[op._id];
+                return (
+                <article className="card opp-card" key={op._id}>
                   <span className="tag">{op.type}{op.isFeedItem ? ' · Live Feed' : ''}{op.isSampleData ? ' · Sample' : ''}</span>
                   <h3>{op.title}</h3>
                   <p><strong>{op.isFeedItem ? 'Source' : 'Organization'}:</strong> {op.organization}{op.location ? ` (${op.location})` : ''}</p>
@@ -1682,14 +1620,27 @@ function App() {
                   ) : op.publishedAt ? (
                     <p><strong>Published:</strong> {formatDate(op.publishedAt)}</p>
                   ) : null}
+                  <div className="opp-summary">
+                    <p>{oppExpanded || !oppLong ? oppText : excerpt(oppText, 140)}</p>
+                    {oppLong && (
+                      <button
+                        type="button"
+                        className="more-btn"
+                        aria-expanded={oppExpanded}
+                        onClick={() => setExpandedOpps((prev) => ({ ...prev, [op._id]: !oppExpanded }))}
+                      >
+                        {oppExpanded ? 'Less' : 'More'}
+                      </button>
+                    )}
+                  </div>
                   <div className="card-foot">
-                    <span>{op.summary || 'Official notification'}</span>
                     <a href={op.isFeedItem ? op.sourceUrl || op.applyUrl : op.applyUrl} target="_blank" rel="noopener noreferrer">
                       {op.isFeedItem ? 'Original Article' : 'Official Link'} <ExternalLink size={13} />
                     </a>
                   </div>
                 </article>
-              ))}
+                );
+              })}
               {!initialLoading && !filteredOpportunities.length && (
                 <p className="muted">
                   {opportunities.length
@@ -1729,7 +1680,7 @@ function App() {
               </div>
             </div>
             {currentUser ? <div id="journal-submission"><JournalSubmission request={memberRequest} apiBase={API} onPublished={() => loadAllData(articleQuery)} /></div> :
-              <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to publish a journal article</button>}
+              <div className="signin-prompt"><button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to publish a journal article</button></div>}
             <div className="filter-bar">
               {['All', 'Indian', 'International', 'Open-Access', 'Research Report', 'Educational Resource'].map((sc) => (
                 <button
@@ -1807,7 +1758,7 @@ function App() {
               {postFeedback && <p role={postFeedback.ok ? 'status' : 'alert'} className={postFeedback.ok ? 'ok-msg' : 'alert-msg'}>{postFeedback.text}</p>}
               <button type="submit" className="btn primary" style={{ marginTop: 12 }}>Submit Post</button>
             </form>) : (
-              <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to create a post</button>
+              <div className="signin-prompt"><button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to create a post</button></div>
             )}
 
             <div className="filter-bar">
@@ -1926,7 +1877,7 @@ function App() {
                     <button type="submit" className="btn primary">Register for Session</button>
                   </div>
                 </form>) : (
-              <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to register for a session</button>
+              <button type="button" className="btn primary" style={{ marginTop: 12 }} onClick={openMemberLogin}>Sign in to register for a session</button>
             )}
               </div>
               )}
@@ -2021,7 +1972,7 @@ function App() {
               {videoFeedback && <p role={videoFeedback.ok ? 'status' : 'alert'} className={videoFeedback.ok ? 'ok-msg' : 'alert-msg'}>{videoFeedback.text}</p>}
               <button type="submit" className="btn primary" style={{ marginTop: 12 }}><Upload size={15} /> Submit Video</button>
             </form>) : (
-              <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to submit a video</button>
+              <div className="signin-prompt"><button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to submit a video</button></div>
             )}
 
             <div className="filter-bar">
@@ -2463,7 +2414,6 @@ function App() {
         </div>
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} {OFFICIAL_TNSF.nameEn} Platform</span>
-          <span><Calendar size={13} /> Built on React, Vite, Express &amp; PostgreSQL</span>
         </div>
       </footer>
 

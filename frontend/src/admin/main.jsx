@@ -255,6 +255,7 @@ function App() {
         <div className="tricolor" aria-hidden="true" />
         <div className="login-wrap">
           <form className="login-card" onSubmit={handleLogin}>
+            <img className="login-logo" src="/tnsf-logo.png" alt="Tamil Nadu Science Forum logo" />
             <p className="tamil" lang="ta" style={{ margin: 0, fontWeight: 700, color: 'var(--navy)' }}>
               தமிழ்நாடு அறிவியல் இயக்கம்
             </p>
@@ -282,7 +283,10 @@ function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <h2>TNSF Coimbatore Admin</h2>
+        <div className="sidebar-brand">
+          <img className="admin-logo" src="/tnsf-logo.png" alt="Tamil Nadu Science Forum logo" />
+          <h2>TNSF Coimbatore Admin</h2>
+        </div>
         <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10 }}>
           <div><strong>{user?.name}</strong></div>
           <div>Role: {user?.role}</div>
