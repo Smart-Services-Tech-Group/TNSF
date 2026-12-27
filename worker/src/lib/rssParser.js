@@ -96,8 +96,9 @@ function normalizeItem(item) {
   const guid = firstNonEmpty(item?.guid, item?.id, item?.['@_about'], item?.['@_id'], link);
   const publishedAt = parseDate(item?.pubDate, item?.published, item?.updated, item?.date, item?.created, item?.['@_updated']);
   const categories = categoriesOf(item);
+  const sourceName = stripHtml(firstNonEmpty(item?.source, item?.sourceName)).slice(0, 200);
   if (!title || !/^https?:\/\//i.test(link)) return null;
-  return { title, link, summary, guid, publishedAt, categories };
+  return { title, link, summary, guid, publishedAt, categories, sourceName };
 }
 
 /**

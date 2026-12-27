@@ -20,6 +20,8 @@ import { checkSubmission, contentKey, manuscriptWordCount } from './submissionCh
 import { moderateFields, filterText } from './moderation.js';
 import { scienceSourcesFromConfig, syncScienceFeeds } from './liveScience.js';
 import { createOpportunityFeedService, filterOpportunityItems, parseOpportunityFeedUrls } from './liveOpportunities.js';
+import { createPressFeedService, filterPressItems, parsePressFeedUrls } from './livePress.js';
+import { parseYouTubeUrl } from './videoUrl.js';
 import { syncOpenAlexJournals } from './openAlexJournals.js';
 
 const scienceSources = scienceSourcesFromConfig(config);
@@ -27,6 +29,11 @@ const opportunityFeedService = createOpportunityFeedService({
   urls: config.liveFeedsEnabled ? parseOpportunityFeedUrls(config.opportunityFeedUrls) : [],
   ttlMs: config.opportunityFeedRefreshMinutes * 60 * 1000,
   timeoutMs: config.opportunityFeedTimeoutMs,
+});
+const pressFeedService = createPressFeedService({
+  urls: config.liveFeedsEnabled ? parsePressFeedUrls(config.pressFeedUrls) : [],
+  ttlMs: config.pressFeedRefreshMinutes * 60 * 1000,
+  timeoutMs: config.pressFeedTimeoutMs,
 });
 const feedState = {
   science: null,
@@ -66,20 +73,6 @@ async function refreshOpenAlexJournals() {
 
 const incomingDir = path.join(config.uploadDir, '.incoming');
 fs.mkdirSync(incomingDir, { recursive: true });
-
-const videoExtensions = new Map([
-  ['video/mp4', '.mp4'], ['video/webm', '.webm'], ['video/ogg', '.ogv'],
-]);
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, incomingDir),
-    filename: (_req, file, cb) => cb(null, crypto.randomUUID() + videoExtensions.get(file.mimetype)),
-  }),
-  limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 12, fieldSize: 16384 },
-  fileFilter: (_req, file, cb) => videoExtensions.has(file.mimetype)
-    ? cb(null, true)
-    : cb(new Error('Unsupported file type')),
-});
 
 const contentExtensions = new Map([
   ['application/pdf', '.pdf'],
@@ -798,9 +791,11 @@ app.get('/api/videos', async (req, res, next) => {
 
 
 
-app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res, next) => {
-  let saved = false;
+app.post('/api/videos', requireAuth, async (req, res, next) => {
   try {
+    if (String(req.headers?.['content-type'] || '').toLowerCase().includes('multipart/form-data')) {
+      return res.status(400).json({ error: 'Only YouTube links are accepted. Video file uploads are not supported.' });
+    }
     const title = String(req.body?.title || '').trim();
     const description = String(req.body?.description || '').trim();
     const category = String(req.body?.category || 'Physics').trim();
@@ -808,31 +803,21 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
     const creatorRole = req.user.role;
     const contestId = req.body?.contestId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.contestId) ? req.body.contestId : null;
 
-    let videoUrl = String(req.body?.videoUrl || '').trim();
-    let storageMode = 'external_url';
-    if (req.file) {
-      videoUrl = `/uploads/${req.file.filename}`;
-      storageMode = 'uploaded_file';
+    const videoUrl = parseYouTubeUrl(req.body?.videoUrl);
+    if (!videoUrl) {
+      return res.status(400).json({ error: 'Enter a valid YouTube video link (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or youtube.com/live/...).' });
     }
-    if (!req.file && !z.string().url().regex(/^https?:\/\//i).safeParse(videoUrl).success) {
-      return res.status(400).json({ error: 'Upload a video or enter a valid HTTP or HTTPS video URL.' });
-    }
-    if (!title || title.length < 3 || !creatorName || !videoUrl) {
-      return res.status(400).json({ error: 'Title, creator name, and either a video upload or video URL are required' });
+    if (!title || title.length < 3 || !creatorName) {
+      return res.status(400).json({ error: 'Title, creator name, and a YouTube video link are required' });
     }
     if (title.length > 200 || description.length > 2000 || category.length > 100) return res.status(400).json({ error: 'Video title, description or category is too long.' });
     const problem = await checkSubmission({ title, description, category }, ['title', 'description']);
     if (problem) return res.status(422).json({ error: problem });
-    if (req.file) {
-      const destination = path.join(config.uploadDir, req.file.filename);
-      await fs.promises.rename(req.file.path, destination);
-      req.file.path = destination;
-    }
     const created = await query(`
       INSERT INTO videos
         (submission_key, title, description, category, creator_id, creator_name,
          creator_role, video_url, storage_mode, contest_id, moderation_status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'approved')
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'external_url',$9,'approved')
       RETURNING id AS "_id", title, description, category, creator_id AS "creatorId",
                 creator_name AS "creatorName", creator_role AS "creatorRole",
                 video_url AS "videoUrl", storage_mode AS "storageMode",
@@ -840,13 +825,10 @@ app.post('/api/videos', requireAuth, upload.single('videoFile'), async (req, res
                 shares_count AS "sharesCount", contest_id AS "contestId",
                 votes_count AS "votesCount", created_at AS "createdAt"`,
       [contentKey(title + ' ' + description), title, description, category, req.user._id,
-       creatorName, creatorRole, videoUrl, storageMode, contestId]);
-    saved = true;
+       creatorName, creatorRole, videoUrl, contestId]);
     res.status(201).json({ video: created.rows[0], message: 'Video published.' });
   } catch (e) {
     next(e);
-  } finally {
-    if (req.file && !saved) await fs.promises.rm(req.file.path, { force: true }).catch(console.error);
   }
 });
 
@@ -1138,12 +1120,57 @@ app.get('/api/press-releases', async (req, res, next) => {
        WHERE ${where.join(' AND ')}
        ORDER BY published_at DESC, created_at DESC
        LIMIT 100`, values);
-    res.json({ items: result.rows });
+    const adminItems = result.rows.map((row) => ({ ...row, isFeedItem: false, sourceType: 'admin' }));
+
+    let feedItems = [];
+    let feedStatus = {
+      configured: pressFeedService.configured, ok: false, partial: false, stale: false,
+      lastAttemptAt: null, lastSuccessAt: null, errors: [], sources: [],
+    };
+    try {
+      const feed = await pressFeedService.getItems();
+      feedItems = Array.isArray(feed.items) ? feed.items : [];
+      feedStatus = feed.status || feedStatus;
+    } catch (error) {
+      feedStatus = {
+        ...feedStatus,
+        errors: [{ error: String(error?.message || 'Press feeds unavailable').slice(0, 300) }],
+      };
+    }
+
+    const category = req.query.category && req.query.category !== 'All' ? String(req.query.category).slice(0, 100) : 'All';
+    const q = req.query.q ? String(req.query.q).slice(0, 80) : '';
+    const items = [
+      ...adminItems,
+      ...filterPressItems(feedItems, { category, q }),
+    ].sort((a, b) => {
+      const aTime = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+      const bTime = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
+    });
+    res.json({
+      items,
+      feed: {
+        configured: Boolean(feedStatus.configured),
+        ok: Boolean(feedStatus.ok),
+        partial: Boolean(feedStatus.partial),
+        stale: Boolean(feedStatus.stale),
+        lastAttemptAt: feedStatus.lastAttemptAt || null,
+        lastSuccessAt: feedStatus.lastSuccessAt || null,
+        errorCount: Array.isArray(feedStatus.errors) ? feedStatus.errors.length : 0,
+      },
+    });
   } catch (e) { next(e); }
 });
 
 app.get('/api/press-releases/:slug', async (req, res, next) => {
   try {
+    if (/^feed-[0-9a-f]{16}$/i.test(req.params.slug)) {
+      const feed = await pressFeedService.getItems();
+      const feedItem = feed.items.find((item) => item.slug === req.params.slug);
+      if (feedItem) return res.json({ item: feedItem });
+      return res.status(404).json({ error: 'Press release not found' });
+    }
     const result = await query(`
       SELECT id AS "_id", title, slug, summary, body, category, location,
              published_at AS "publishedAt", cover_image_url AS "coverImageUrl",
@@ -1644,6 +1671,9 @@ app.post('/api/admin/journals/refresh',requireAuth,requireRole(...staffRoles),as
 });
 app.post('/api/admin/opportunities/refresh',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
  try{const feed=await opportunityFeedService.refresh();let message='Opportunity feeds refreshed.';if(!feed.status.configured)message='OPPORTUNITY_FEED_URLS is not configured. Admin entries are unaffected.';else if(feed.status.partial)message='Some opportunity feeds could not be reached. Admin entries and cached items were kept.';else if(!feed.status.ok)message=feed.items.length?'Opportunity feeds could not be reached. Admin entries and cached items were kept.':'Opportunity feeds could not be reached. Admin entries are unaffected.';const result={...feed.status,itemCount:feed.items.length,message};await recordAudit(req,'REFRESH_OPPORTUNITY_FEEDS','OpportunityFeed','',result.message);res.json({result,status:feed.status,itemCount:feed.items.length});}catch(e){next(e);}
+});
+app.post('/api/admin/press-releases/refresh',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
+ try{const feed=await pressFeedService.refresh();let message='Press feeds refreshed.';if(!feed.status.configured)message='PRESS_FEED_URLS is not configured. Admin press releases are unaffected.';else if(feed.status.partial)message='Some press feeds could not be reached. Admin releases and cached items were kept.';else if(!feed.status.ok)message=feed.items.length?'Press feeds could not be reached. Admin releases and cached items were kept.':'Press feeds could not be reached. Admin releases are unaffected.';const result={...feed.status,itemCount:feed.items.length,message};await recordAudit(req,'REFRESH_PRESS_FEEDS','PressFeed','',result.message);res.json({result,status:feed.status,itemCount:feed.items.length});}catch(e){next(e);}
 });
 app.post('/api/admin/live-sessions',requireAuth,requireRole(...staffRoles),moderateFields(['title','description']),async(req,res,next)=>{
  try{const p=z.object({title:z.string().trim().min(4).max(240),speaker:z.string().trim().min(2).max(160),sessionType:z.enum(['Live Webinar','Science Seminar','Online Class','Recorded Session']).default('Live Webinar'),scheduledAt:sessionDateTimeSchema,streamUrl:z.string().max(500).optional().default(''),recordingUrl:z.string().max(500).optional().default(''),description:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid live session payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id AS "_id",title,speaker,session_type AS "sessionType",scheduled_at AS "scheduledAt",stream_url AS "streamUrl",recording_url AS "recordingUrl",description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.speaker,d.sessionType,new Date(d.scheduledAt),d.streamUrl,d.recordingUrl,d.description]);res.status(201).json({session:r.rows[0]});}catch(e){next(e);}

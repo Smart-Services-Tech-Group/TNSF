@@ -97,6 +97,27 @@ function assetUrl(url) {
   return String(url).startsWith('/uploads/') ? ASSET_BASE + url : url;
 }
 
+function isYouTubeUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw.length > 500) return false;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  if (url.username || url.password) return false;
+  const idPattern = /^[A-Za-z0-9_-]{11}$/;
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  if (host === 'youtu.be') {
+    return idPattern.test(url.pathname.split('/').filter(Boolean)[0] || '');
+  }
+  if (!['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) return false;
+  if (url.pathname === '/watch') return idPattern.test(url.searchParams.get('v') || '');
+  return /^\/(?:shorts|live|embed)\/[A-Za-z0-9_-]{11}\/?$/.test(url.pathname);
+}
+
 function TickerEntry({ item, clone = false }) {
   const content = (
     <>
@@ -225,7 +246,6 @@ function App() {
   const [videos, setVideos] = useState([]);
   const [videoCategory, setVideoCategory] = useState('All');
   const [videoUpload, setVideoUpload] = useState({ title: '', description: '', category: 'Physics', videoUrl: '', contestId: '' });
-  const [videoFile, setVideoFile] = useState(null);
   const [videoFeedback, setVideoFeedback] = useState('');
 
   const [contests, setContests] = useState([]);
@@ -245,6 +265,7 @@ function App() {
   const [programs, setPrograms] = useState([]);
   const [projects, setProjects] = useState([]);
   const [pressReleases, setPressReleases] = useState([]);
+  const [pressFeed, setPressFeed] = useState({ configured: false, ok: false, stale: false, errorCount: 0, lastSuccessAt: null });
   const [timeline, setTimeline] = useState([]);
   const [members, setMembers] = useState([]);
   const [academyProfiles, setAcademyProfiles] = useState([]);
@@ -365,6 +386,7 @@ function App() {
       if (pressRes.ok) {
         const d = await safeJson(pressRes);
         setPressReleases(Array.isArray(d.items) ? d.items : []);
+        if (d.feed) setPressFeed(d.feed);
       }
       if (homeRes.ok) {
         const d = await safeJson(homeRes);
@@ -388,10 +410,11 @@ function App() {
 
   async function refreshLiveData() {
     try {
-      const [sciRes, oppRes, jouRes, headRes] = await Promise.all([
+      const [sciRes, oppRes, jouRes, pressRes, headRes] = await Promise.all([
         fetch(`${API}/science-feed`),
         fetch(`${API}/opportunities`),
         fetch(`${API}/journals`),
+        fetch(`${API}/press-releases`),
         fetch(`${API}/headlines`),
       ]);
       if (sciRes.ok) {
@@ -409,6 +432,11 @@ function App() {
       if (jouRes.ok) {
         const d = await safeJson(jouRes);
         setJournals(Array.isArray(d.items) ? d.items : []);
+      }
+      if (pressRes.ok) {
+        const d = await safeJson(pressRes);
+        setPressReleases(Array.isArray(d.items) ? d.items : []);
+        if (d.feed) setPressFeed(d.feed);
       }
       if (headRes.ok) {
         const d = await safeJson(headRes);
@@ -689,6 +717,23 @@ function App() {
     setAuthOpen(true);
   }
 
+  function startContribution(view, anchorId, actionLabel = 'contribute') {
+    navigateView(view);
+    if (!currentUser) {
+      setAuthMode('login');
+      setAuthStatus({ error: '', info: `Sign in to ${actionLabel}.`, previewToken: '' });
+      setAuthOpen(true);
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById(anchorId);
+        target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        target?.querySelector?.('input:not([type="hidden"]), textarea, select')?.focus?.({ preventScroll: true });
+      });
+    });
+  }
+
   async function memberRequest(url, options) {
     if (!token || !currentUser) {
       openMemberLogin();
@@ -795,34 +840,23 @@ function App() {
     e.preventDefault();
     setVideoFeedback('');
     const form = e.currentTarget;
+    if (!isYouTubeUrl(videoUpload.videoUrl)) {
+      setVideoFeedback({ ok: false, text: 'Enter a valid YouTube video link (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or youtube.com/live/...).' });
+      return;
+    }
     try {
-      let res;
-      if (videoFile) {
-        const fd = new FormData();
-        fd.append('title', videoUpload.title);
-        fd.append('description', videoUpload.description);
-        fd.append('category', videoUpload.category);
-        if (videoUpload.contestId) fd.append('contestId', videoUpload.contestId);
-        fd.append('videoFile', videoFile);
-        res = await memberRequest(`${API}/videos`, {
-          method: 'POST',
-          body: fd,
-        });
-      } else {
-        res = await memberRequest(`${API}/videos`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...videoUpload,
-            contestId: videoUpload.contestId || null,
-          }),
-        });
-      }
+      const res = await memberRequest(`${API}/videos`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...videoUpload,
+          contestId: videoUpload.contestId || null,
+        }),
+      });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.error || 'Video submission failed');
       setVideoFeedback({ ok: true, text: data.message || 'Published.' });
       setVideoUpload({ title: '', description: '', category: 'Physics', videoUrl: '', contestId: '' });
-      setVideoFile(null);
       form.reset();
       await loadAllData(articleQuery);
     } catch (err) {
@@ -1059,6 +1093,9 @@ function App() {
                 <a className="btn secondary" href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">
                   tnsf.co.in <ExternalLink size={15} />
                 </a>
+                <button type="button" className="btn ghost" onClick={() => document.getElementById('contribute')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
+                  <Upload size={15} /> Contribute / Upload
+                </button>
               </div>
             </div>
             <div className="hero-panel">
@@ -1070,6 +1107,53 @@ function App() {
                 <div className="kpi-box"><b>{renderKpi(scienceStats.indexedJournals || journals.length)}</b><span>Science Journals</span></div>
                 <div className="kpi-box"><b>{renderKpi(scienceStats.totalFeedItems || scienceFeed.length)}</b><span>Science Feed Items</span></div>
                 <div className="kpi-box"><b>{renderKpi(videos.length)}</b><span>Short Videos</span></div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activeView === 'all' && (
+          <section id="contribute" className="section">
+            <div className="section-head">
+              <div>
+                <p className="eyebrow">CONTRIBUTE TO TNSF</p>
+                <h2>Share an Article, Post or Short Video</h2>
+                <p className="muted">Sign in as a member to submit a journal article, start a community discussion, or share a YouTube science short video.</p>
+              </div>
+            </div>
+            <div className="grid-3">
+              <div className="card">
+                <span className="tag"><FileText size={12} /> ARTICLE / JOURNAL</span>
+                <h3>Submit an Article or Manuscript</h3>
+                <p>Share research notes, science essays or educational manuscripts for review and publication.</p>
+                <div className="card-foot">
+                  <span>Journal submission</span>
+                  <button type="button" className="chip-btn" onClick={() => startContribution('journals', 'journal-submission', 'submit an article')}>
+                    <Upload size={12} /> Contribute Article
+                  </button>
+                </div>
+              </div>
+              <div className="card">
+                <span className="tag"><MessageSquare size={12} /> COMMUNITY POST</span>
+                <h3>Start a Science Discussion</h3>
+                <p>Publish an educational post, experiment observation or question for the community.</p>
+                <div className="card-foot">
+                  <span>Community post</span>
+                  <button type="button" className="chip-btn" onClick={() => startContribution('community', 'community-post-form', 'create a post')}>
+                    <Upload size={12} /> Create Post
+                  </button>
+                </div>
+              </div>
+              <div className="card">
+                <span className="tag"><Video size={12} /> SHORT VIDEO</span>
+                <h3>Share a YouTube Short Video</h3>
+                <p>Submit a YouTube link to an educational short video for the video feed and contests.</p>
+                <div className="card-foot">
+                  <span>YouTube link only</span>
+                  <button type="button" className="chip-btn" onClick={() => startContribution('videos', 'video-submit-form', 'submit a short video')}>
+                    <Upload size={12} /> Share Video
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -1148,6 +1232,11 @@ function App() {
                     ))}
                   </ol>
                   <Pagination {...pagedTimeline} label="History timeline pagination" />
+                  <p className="muted" style={{ marginTop: 12 }}>
+                    Source: public TNSF history from{' '}
+                    <a href="https://en.wikipedia.org/wiki/Tamil_Nadu_Science_Forum" target="_blank" rel="noopener noreferrer">Wikipedia – Tamil Nadu Science Forum</a>{' '}
+                    and <a href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">tnsf.co.in</a>. Administrators can edit these verified milestones in the Admin Dashboard.
+                  </p>
                 </>
               ) : <p className="muted">History timeline entries are being compiled. Administrators can add verified milestones from the Admin Dashboard.</p>}
             </section>
@@ -1634,7 +1723,7 @@ function App() {
                 />
               </div>
             </div>
-            {currentUser ? <JournalSubmission request={memberRequest} apiBase={API} onPublished={() => loadAllData(articleQuery)} /> :
+            {currentUser ? <div id="journal-submission"><JournalSubmission request={memberRequest} apiBase={API} onPublished={() => loadAllData(articleQuery)} /></div> :
               <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to publish a journal article</button>}
             <div className="filter-bar">
               {['All', 'Indian', 'International', 'Open-Access', 'Research Report', 'Educational Resource'].map((sc) => (
@@ -1688,7 +1777,7 @@ function App() {
               </div>
             </div>
 
-            {currentUser ? (<form className="form-card" onSubmit={createCommunityPost}>
+            {currentUser ? (<form className="form-card" id="community-post-form" onSubmit={createCommunityPost}>
               <h3>Start a Science Discussion or Share an Educational Post</h3>
               <div className="form-grid">
                 <label>
@@ -1787,17 +1876,22 @@ function App() {
           </section>
         )}
 
-        {/* PHASE 10 & 11: TNSF LIVE + EDUCATION THROUGH ENTERTAINMENT */}
+        {/* PHASE 10 & 11: TNSF LIVE (separate page) & LEARN/QUIZ (separate page) */}
         {(activeView === 'all' || activeView === 'live' || activeView === 'learn') && (
-          <section className="section section-alt" id="live-and-learn">
+          <section className="section section-alt" id={activeView === 'all' ? 'live-and-learn' : activeView === 'live' ? 'live-page' : 'learn-page'}>
             <div className="section-head">
               <div>
-                <p className="eyebrow">TNSF LIVE &amp; INTERACTIVE SCIENCE LEARNING</p>
-                <h2>Webinars, Seminars &amp; Interactive Science Quiz</h2>
+                <p className="eyebrow">
+                  {activeView === 'live' ? 'TNSF LIVE WEBINARS & SESSIONS' : activeView === 'learn' ? 'EDUCATION THROUGH ENTERTAINMENT' : 'TNSF LIVE & INTERACTIVE SCIENCE LEARNING'}
+                </p>
+                <h2>
+                  {activeView === 'live' ? 'TNSF Live Sessions & Registration' : activeView === 'learn' ? 'Learn & Interactive Science Quiz' : 'Webinars, Seminars & Interactive Science Quiz'}
+                </h2>
               </div>
             </div>
 
-            <div className="grid-2" style={{ marginBottom: 24 }}>
+            <div className={activeView === 'all' ? 'grid-2' : ''} style={activeView === 'all' ? { marginBottom: 24 } : undefined}>
+              {(activeView === 'all' || activeView === 'live') && (
               <div className="card">
                 <span className="tag"><Tv size={12} /> TNSF LIVE SCHEDULE</span>
                 <h3>Sessions &amp; Registration</h3>
@@ -1830,7 +1924,9 @@ function App() {
               <button type="button" className="btn primary" onClick={openMemberLogin}>Sign in to register for a session</button>
             )}
               </div>
+              )}
 
+              {(activeView === 'all' || activeView === 'learn') && (
               <div className="card">
                 <span className="tag"><Sparkles size={12} /> EDUCATION THROUGH ENTERTAINMENT</span>
                 <h3>Interactive Science Concept Quiz</h3>
@@ -1863,23 +1959,29 @@ function App() {
                   );
                 })}
               </div>
+              )}
             </div>
           </section>
         )}
 
-        {/* PHASE 12 & 13: SHORT EDUCATIONAL VIDEOS & EDUCATIONAL VIDEO CONTESTS */}
+        {/* PHASE 12 & 13: SHORT EDUCATIONAL VIDEOS (separate page) & CONTESTS (separate page) */}
         {(activeView === 'all' || activeView === 'videos' || activeView === 'contests') && (
-          <section className="section" id="videos-and-contests">
+          <section className="section" id={activeView === 'all' ? 'videos-and-contests' : activeView === 'videos' ? 'videos-page' : 'contests-page'}>
             <div className="section-head">
               <div>
-                <p className="eyebrow">SHORT EDUCATIONAL VIDEOS &amp; VIDEO CONTESTS</p>
-                <h2>Science Video Feed, Uploads &amp; Contest Leaderboard</h2>
-                <p className="muted">Videos publish when their title and description pass the text checks. Audio and footage are outside the scope of these checks.</p>
+                <p className="eyebrow">
+                  {activeView === 'videos' ? 'SHORT EDUCATIONAL VIDEOS' : activeView === 'contests' ? 'EDUCATIONAL VIDEO CONTESTS' : 'SHORT EDUCATIONAL VIDEOS & VIDEO CONTESTS'}
+                </p>
+                <h2>
+                  {activeView === 'videos' ? 'Short Educational Video Feed & YouTube Submissions' : activeView === 'contests' ? 'Educational Video Contests & Leaderboard' : 'Short Science Videos & Contest Leaderboard'}
+                </h2>
+                <p className="muted">Videos publish when their title and description pass the text checks. Only YouTube links are accepted; audio and footage are outside the scope of these checks.</p>
               </div>
             </div>
 
-            {currentUser ? (<form className="form-card" onSubmit={submitShortVideo}>
-              <h3>Submit an Educational Short Video</h3>
+            {(activeView === 'all' || activeView === 'videos') && (<>
+            {currentUser ? (<form className="form-card" id="video-submit-form" onSubmit={submitShortVideo}>
+              <h3>Submit an Educational Short Video (YouTube Link)</h3>
               <div className="form-grid">
                 <label>
                   Video Title
@@ -1903,12 +2005,8 @@ function App() {
                   </select>
                 </label>
                 <label>
-                  Video URL (or upload file next)
-                  <input type="url" placeholder="https://..." value={videoUpload.videoUrl} onChange={(e) => setVideoUpload({ ...videoUpload, videoUrl: e.target.value })} />
-                </label>
-                <label>
-                  Upload Video File (MP4/WebM, optional)
-                  <input type="file" accept="video/mp4,video/webm,video/ogg" onChange={(e) => setVideoFile(e.target.files?.[0] || null)} />
+                  YouTube Video Link
+                  <input required type="url" placeholder="https://www.youtube.com/watch?v=..." value={videoUpload.videoUrl} onChange={(e) => setVideoUpload({ ...videoUpload, videoUrl: e.target.value })} />
                 </label>
                 <label className="wide">
                   Description
@@ -1991,9 +2089,17 @@ function App() {
               ))}
             </div>
             <Pagination {...pagedVideos} label="Short videos pagination" />
+            </>)}
 
             {/* CONTESTS & LEADERBOARD */}
-            <div style={{ marginTop: 28 }}>
+            {(activeView === 'all' || activeView === 'contests') && (
+            <div style={{ marginTop: activeView === 'all' ? 28 : 0 }}>
+              {activeView === 'contests' && (
+                <p className="muted" style={{ marginBottom: 12 }}>
+                  To enter a contest, submit a YouTube short video from the Short Videos page and select the contest there.{' '}
+                  <button type="button" className="chip-btn" onClick={() => navigateView('videos')}>Go to Short Videos <ArrowUpRight size={12} /></button>
+                </p>
+              )}
               <h3>Educational Video Contests &amp; Leaderboard</h3>
               {contestMsg && <p className="ok-msg">{contestMsg}</p>}
               <div className="grid-2">
@@ -2027,6 +2133,7 @@ function App() {
               </div>
               <Pagination {...pagedContests} label="Contests pagination" />
             </div>
+            )}
           </section>
         )}
 
@@ -2185,7 +2292,7 @@ function App() {
               <div>
                 <p className="eyebrow">TNSF IN THE NEWS</p>
                 <h2>Press Releases</h2>
-                <p className="muted">Official press releases and announcements about Tamil Nadu Science Forum activities and events.</p>
+                <p className="muted">Official TNSF announcements and news coverage from live verified sources, plus admin-published press releases.</p>
               </div>
             </div>
 
@@ -2237,16 +2344,26 @@ function App() {
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
                   )}
-                  <span className="tag">{p.category || 'Science Forum Activity'}</span>
+                  <span className="tag">{p.category || 'Science Forum Activity'}{p.isFeedItem ? ' · Live Feed' : ''}</span>
                   <h3>{p.title}</h3>
-                  <p className="meta-line"><Calendar size={13} /> {formatDate(p.publishedAt)} · <MapPin size={12} /> {p.location || 'Coimbatore'}</p>
+                  <p className="meta-line">
+                    <Calendar size={13} /> {formatDate(p.publishedAt)} · {p.isFeedItem
+                      ? <><Newspaper size={12} /> {p.sourceName || 'Live feed'}</>
+                      : <><MapPin size={12} /> {p.location || 'Coimbatore'}</>}
+                  </p>
                   {p.summary && <p>{excerpt(p.summary, 200)}</p>}
                   <div className="card-foot">
-                    <span>Press release</span>
+                    <span>{p.isFeedItem ? `Live feed · ${p.sourceName || 'External source'}` : 'Press release'}</span>
                     <div className="row-actions">
-                      <button type="button" className="chip-btn" onClick={() => { setSelectedPressSlug(p.slug); window.scrollTo(0, 0); }}>
-                        Read Full Release <ArrowUpRight size={12} />
-                      </button>
+                      {p.isFeedItem ? (
+                        <a className="chip-btn" href={p.sourceUrl} target="_blank" rel="noopener noreferrer">
+                          Read Original <ExternalLink size={12} />
+                        </a>
+                      ) : (
+                        <button type="button" className="chip-btn" onClick={() => { setSelectedPressSlug(p.slug); window.scrollTo(0, 0); }}>
+                          Read Full Release <ArrowUpRight size={12} />
+                        </button>
+                      )}
                       {p.attachmentUrl && (
                         <a className="chip-btn" href={assetUrl(p.attachmentUrl)} target="_blank" rel="noopener noreferrer">
                           <Download size={12} /> PDF
@@ -2260,6 +2377,13 @@ function App() {
             <Pagination {...pagedPress} label="Press releases pagination" />
             {!initialLoading && !filteredPress.length && (
               <p className="muted">No press releases published yet. Check back soon for TNSF activity updates.</p>
+            )}
+            {pressFeed.configured && (
+              <p className="muted" style={{ marginTop: 12 }}>
+                Live press announcements and news coverage are fetched from external sources and labelled separately from admin-published releases.
+                {pressFeed.lastSuccessAt ? ` Last feed refresh: ${formatDate(pressFeed.lastSuccessAt)}.` : ''}
+                {pressFeed.errorCount ? ' Some external feed sources could not be reached; admin entries are still shown.' : ''}
+              </p>
             )}
           </section>
         )}

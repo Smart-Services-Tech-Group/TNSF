@@ -10,7 +10,11 @@ as-is from `backend/src/server.js` (copied to `src/app.js`); only the runtime pl
   up to `max_age` seconds right after a create/update/delete.
 - **Uploads**: R2 binding `UPLOADS` (bucket `tnsf-uploads`), served at `GET /uploads/:filename`.
   Without the binding, upload endpoints respond `503` and all JSON/URL features keep working.
+  Short videos are YouTube links only (`POST /api/videos` rejects file uploads and non-YouTube URLs).
 - **Feeds**: Cron Triggers run science feed refresh every 30 minutes and OpenAlex journal indexing every 6 hours.
+  Jobs & Exams and Press/announcements feeds use the same in-memory TTL-cached services as the Express backend
+  (public Google News RSS and the tnsf.co.in announcements feed by default; override with `OPPORTUNITY_FEED_URLS`
+  and `PRESS_FEED_URLS`).
 - **Rate limits**: in-memory, per-isolate approximation of the original express-rate-limit rules.
 
 ## Bindings / vars / secrets

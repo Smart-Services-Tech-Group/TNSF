@@ -7,6 +7,10 @@ import {
   mapFeedItemToOpportunity, filterOpportunityItems, createOpportunityFeedService,
 } from '../src/liveOpportunities.js';
 import {
+  parsePressFeedUrls, mapFeedItemToPress, filterPressItems, createPressFeedService,
+} from '../src/livePress.js';
+import { parseYouTubeUrl, isYouTubeUrl } from '../src/videoUrl.js';
+import {
   buildOpenAlexSourcesUrl, mapOpenAlexSourceToJournal,
   fetchOpenAlexJournals, syncOpenAlexJournals,
 } from '../src/openAlexJournals.js';
@@ -254,6 +258,121 @@ test('opportunity feed service caches, refreshes and keeps items when offline', 
   const empty = await emptyService.getItems();
   assert.equal(empty.items.length, 0);
   assert.equal(empty.status.configured, false);
+});
+
+test('press feed URLs are validated and deduplicated', () => {
+  assert.deepEqual(
+    parsePressFeedUrls(' https://tnsf.co.in/category/announcements/feed/ , not-a-url, https://tnsf.co.in/category/announcements/feed/, http://news.example.org/rss '),
+    ['https://tnsf.co.in/category/announcements/feed/', 'http://news.example.org/rss'],
+  );
+  assert.deepEqual(parsePressFeedUrls(''), []);
+});
+
+test('press feed items map with source, category and searchable fields', () => {
+  const official = mapFeedItemToPress({
+    title: 'Announcement 1',
+    link: 'https://tnsf.co.in/announcement-1/',
+    summary: '<p>Science announcement for members.</p>',
+    publishedAt: '2024-12-11T06:41:59.000Z',
+  }, { name: 'Announcements – TNSF', publisher: 'Announcements – TNSF', category: 'TNSF Official Announcement' });
+  assert.equal(official.isFeedItem, true);
+  assert.equal(official.sourceType, 'feed');
+  assert.equal(official.category, 'TNSF Official Announcement');
+  assert.equal(official.sourceName, 'Announcements – TNSF');
+  assert.equal(official.sourceUrl, 'https://tnsf.co.in/announcement-1/');
+  assert.match(official._id, /^press-/);
+  assert.match(official.slug, /^feed-[0-9a-f]{16}$/);
+  assert.equal(official.summary, 'Science announcement for members.');
+
+  const news = mapFeedItemToPress({
+    title: 'TNSF to conduct summer camp',
+    link: 'https://news.example.org/tnsf-camp',
+    summary: 'Camp details',
+    sourceName: 'The Hindu',
+    publishedAt: '2026-04-20T07:00:00.000Z',
+  }, { name: 'Google News', category: 'TNSF in the News' });
+  assert.equal(news.sourceName, 'The Hindu');
+
+  assert.equal(filterPressItems([official, news], { category: 'TNSF Official Announcement' }).length, 1);
+  assert.equal(filterPressItems([official, news], { q: 'summer camp' }).length, 1);
+  assert.equal(filterPressItems([official, news], { category: 'TNSF in the News', q: 'announcement' }).length, 0);
+  assert.equal(mapFeedItemToPress({ title: 'No link' }, {}), null);
+});
+
+test('press feed service caches, refreshes and keeps items offline', async () => {
+  let clock = 1_000_000;
+  let fetchCount = 0;
+  let shouldFail = false;
+  const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>Announcements – TNSF</title>
+    <item><title>Announcement 1</title><link>https://tnsf.co.in/announcement-1/</link>
+    <description>Science announcement</description><pubDate>Wed, 11 Dec 2024 06:41:59 +0000</pubDate></item>
+    </channel></rss>`;
+  const service = createPressFeedService({
+    urls: 'https://tnsf.co.in/category/announcements/feed/',
+    ttlMs: 45 * 60 * 1000,
+    now: () => clock,
+    fetcher: async () => {
+      fetchCount += 1;
+      if (shouldFail) throw new Error('offline');
+      return fakeResponse(xml);
+    },
+  });
+
+  const first = await service.getItems();
+  assert.equal(fetchCount, 1);
+  assert.equal(first.items.length, 1);
+  assert.equal(first.items[0].category, 'TNSF Official Announcement');
+  assert.equal(first.items[0].sourceName, 'Announcements – TNSF');
+  assert.equal(first.status.ok, true);
+  assert.equal(first.status.configured, true);
+
+  clock += 60 * 1000;
+  const cached = await service.getItems();
+  assert.equal(fetchCount, 1);
+  assert.equal(cached.status.cached, true);
+
+  shouldFail = true;
+  const stale = await service.refresh();
+  assert.equal(fetchCount, 2);
+  assert.equal(stale.items.length, 1);
+  assert.equal(stale.status.ok, false);
+  assert.equal(stale.status.stale, true);
+  assert.ok(stale.status.errors.length > 0);
+
+  const emptyService = createPressFeedService({ urls: '', fetcher: async () => { throw new Error('unused'); } });
+  const empty = await emptyService.getItems();
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.status.configured, false);
+});
+
+test('YouTube video links are validated and normalised', () => {
+  const id = 'dQw4w9WgXcQ';
+  const canonical = `https://www.youtube.com/watch?v=${id}`;
+  for (const url of [
+    `https://www.youtube.com/watch?v=${id}`,
+    `https://youtube.com/watch?v=${id}&list=PL123`,
+    `https://m.youtube.com/watch?v=${id}`,
+    `https://music.youtube.com/watch?v=${id}`,
+    `https://youtu.be/${id}?t=10`,
+    `https://www.youtube.com/shorts/${id}?feature=share`,
+    `https://www.youtube.com/live/${id}?si=abc`,
+    `https://www.youtube.com/embed/${id}`,
+    `https://www.youtube-nocookie.com/embed/${id}`,
+    `http://www.youtube.com/watch?v=${id}`,
+  ]) {
+    assert.equal(parseYouTubeUrl(url), canonical, url);
+    assert.equal(isYouTubeUrl(url), true, url);
+  }
+  for (const url of [
+    '', null, 'not a url', 'https://example.com/watch?v=dQw4w9WgXcQ',
+    'https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ',
+    'https://www.youtube.com/watch?v=short', 'https://youtu.be/short',
+    'https://www.youtube.com/channel/UC1234567890', 'ftp://youtube.com/watch?v=dQw4w9WgXcQ',
+    'javascript:alert(1)', 'https://user:pass@youtube.com/watch?v=dQw4w9WgXcQ',
+  ]) {
+    assert.equal(parseYouTubeUrl(url), null, String(url));
+    assert.equal(isYouTubeUrl(url), false, String(url));
+  }
 });
 
 test('OpenAlex URL builder, journal mapping and sync', async () => {

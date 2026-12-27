@@ -370,6 +370,18 @@ function App() {
                 >
                   <RefreshCw size={14} /> Refresh Jobs &amp; Exams Feed
                 </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={handleAction(async () => {
+                    const data = await api('/admin/press-releases/refresh', { method: 'POST' });
+                    const count = data.itemCount ?? data.result?.itemCount ?? 0;
+                    setNotice(`${data.result?.message || 'Press feeds refreshed.'} (${count} feed item${count === 1 ? '' : 's'})`);
+                    loadAll(token);
+                  })}
+                >
+                  <RefreshCw size={14} /> Refresh Press Feeds
+                </button>
               </div>
             </div>
             <div className="panel">

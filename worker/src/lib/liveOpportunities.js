@@ -76,12 +76,13 @@ export function mapFeedItemToOpportunity(item, source = {}) {
   const link = String(item?.link || '').trim().slice(0, 500);
   if (!title || !/^https?:\/\//i.test(link)) return null;
   const summary = stripHtml(item?.summary || '').slice(0, 2000);
-  const sourceName = String(source.name || 'External feed').trim().slice(0, 200);
+  const sourceName = String(item?.sourceName || source.name || 'External feed').trim().slice(0, 200) || 'External feed';
+  const publisher = String(item?.sourceName || source.name || '').trim().slice(0, 200);
   const type = classifyOpportunityType(`${title} ${summary} ${(item?.categories || []).join(' ')}`);
   return {
     _id: feedItemId(link),
     title,
-    organization: sourceName,
+    organization: publisher || sourceName,
     type,
     eligibility: 'Refer to the original notification for eligibility details.',
     deadline: null,

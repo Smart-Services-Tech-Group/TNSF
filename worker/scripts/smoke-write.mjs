@@ -272,25 +272,25 @@ check('moderate invalid status 400', postModerateBad.status === 400, postModerat
 
 // --- videos + contests ---
 const mp4Bytes = crypto.randomBytes(1024);
-const vidUpload = await req('POST', '/api/videos', {
+const vidMultipart = await req('POST', '/api/videos', {
   token: user,
   body: formOf({ title: 'QA Video Clip', description: 'A QA test video description', category: 'Physics' }, [['videoFile', mp4Bytes, 'clip.mp4', 'video/mp4']]),
 });
-check('upload video 201', vidUpload.status === 201 && vidUpload.json?.video?.storageMode === 'uploaded_file' && /^\/uploads\/[0-9a-f-]{36}\.mp4$/.test(vidUpload.json?.video?.videoUrl || ''), vidUpload.text);
-const uploadedVideoUrl = vidUpload.json?.video?.videoUrl;
-const uploadedVideoId = vidUpload.json?.video?._id;
-if (uploadedVideoUrl) {
-  const got = await req('GET', uploadedVideoUrl);
-  check('GET /uploads serves R2 video', got.status === 200 && got.buf.equals(mp4Bytes) && got.headers.get('content-type') === 'video/mp4', `${got.status} ${got.headers.get('content-type')}`);
-}
-const vidBadType = await req('POST', '/api/videos', { token: user, body: formOf({ title: 'QA Bad Video' }, [['videoFile', png2, 'x.png', 'image/png']]) });
-check('video wrong type 400', vidBadType.status === 400 && vidBadType.json?.error === 'Unsupported file type', vidBadType.text);
-const vidNoSource = await req('POST', '/api/videos', { token: user, body: formOf({ title: 'QA No Source' }) });
-check('video multipart without file/source 400', vidNoSource.status === 400 && /Upload a video or enter a valid HTTP or HTTPS video URL/.test(vidNoSource.json?.error || ''), vidNoSource.text);
-const vidBadUrl = await req('POST', '/api/videos', { token: user, body: { title: 'QA Bad URL', description: 'desc', videoUrl: 'ftp://example.com/x.mp4' } });
-check('video bad URL 400', vidBadUrl.status === 400, vidBadUrl.text);
-const vidExternal = await req('POST', '/api/videos', { token: user, body: { title: 'QA External Video', description: 'External URL video description', videoUrl: 'https://example.com/qa-video.mp4', category: 'Physics' } });
-check('external URL video 201', vidExternal.status === 201 && vidExternal.json?.video?.storageMode === 'external_url' && vidExternal.json?.video?.videoUrl === 'https://example.com/qa-video.mp4', vidExternal.text);
+check('video multipart upload rejected 400', vidMultipart.status === 400 && /Only YouTube links are accepted/.test(vidMultipart.json?.error || ''), vidMultipart.text);
+const vidShortLink = await req('POST', '/api/videos', {
+  token: user,
+  body: { title: 'QA YouTube Short Link', description: 'A QA test YouTube short link video', videoUrl: 'https://youtu.be/dQw4w9WgXcQ?t=5', category: 'Physics' },
+});
+check('youtube short link video 201 canonical', vidShortLink.status === 201 && vidShortLink.json?.video?.storageMode === 'external_url' && vidShortLink.json?.video?.videoUrl === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', vidShortLink.text);
+const approvedVideoId = vidShortLink.json?.video?._id;
+const vidBadUrl = await req('POST', '/api/videos', { token: user, body: { title: 'QA Bad URL', description: 'desc', videoUrl: 'https://example.com/qa-video.mp4' } });
+check('non-YouTube video URL 400', vidBadUrl.status === 400 && /valid YouTube video link/.test(vidBadUrl.json?.error || ''), vidBadUrl.text);
+const vidBadId = await req('POST', '/api/videos', { token: user, body: { title: 'QA Bad YouTube ID', description: 'desc', videoUrl: 'https://www.youtube.com/watch?v=short' } });
+check('invalid YouTube video id 400', vidBadId.status === 400, vidBadId.text);
+const vidNoSource = await req('POST', '/api/videos', { token: user, body: { title: 'QA No Source', description: 'desc' } });
+check('video without YouTube link 400', vidNoSource.status === 400 && /valid YouTube video link/.test(vidNoSource.json?.error || ''), vidNoSource.text);
+const vidExternal = await req('POST', '/api/videos', { token: user, body: { title: 'QA External Video', description: 'External YouTube video description', videoUrl: 'https://www.youtube.com/shorts/aBcDeFgHiJk', category: 'Physics' } });
+check('youtube shorts link video 201 canonical', vidExternal.status === 201 && vidExternal.json?.video?.storageMode === 'external_url' && vidExternal.json?.video?.videoUrl === 'https://www.youtube.com/watch?v=aBcDeFgHiJk', vidExternal.text);
 const externalVideoId = vidExternal.json?.video?._id;
 const vidLike = await req('POST', `/api/videos/${externalVideoId}/like`, { token: user, body: {} });
 const vidShare = await req('POST', `/api/videos/${externalVideoId}/share`, { token: user, body: {} });
@@ -300,7 +300,7 @@ check('video like/share/comment/report', vidLike.json?.likesCount === 1 && vidSh
 const vidModerate = await req('PATCH', `/api/admin/videos/${externalVideoId}/moderate`, { token: admin, body: { moderationStatus: 'pending' } });
 check('moderate video pending', vidModerate.status === 200 && vidModerate.json?.video?.moderationStatus === 'pending', vidModerate.text);
 const vidsPublic = await req('GET', '/api/videos');
-check('pending video hidden publicly, approved uploaded visible', !vidsPublic.json?.items?.some(v => v._id === externalVideoId) && vidsPublic.json?.items?.some(v => v._id === uploadedVideoId), '');
+check('pending video hidden publicly, approved video visible', !vidsPublic.json?.items?.some(v => v._id === externalVideoId) && vidsPublic.json?.items?.some(v => v._id === approvedVideoId), '');
 await req('PATCH', `/api/admin/videos/${externalVideoId}/moderate`, { token: admin, body: { moderationStatus: 'approved' } });
 
 const contestCreate = await req('POST', '/api/admin/contests', { token: admin, body: { title: 'QA Contest', category: 'Science Experiments', rules: 'These are the QA contest rules.', deadline: iso(86400000), status: 'open' } });
@@ -312,14 +312,14 @@ const contestDateOnly = await req('POST', '/api/admin/contests', { token: admin,
 check('contest accepts date-only deadline as IST end of day', contestDateOnly.status === 201 && contestDateOnly.json?.contest?.deadline === '2027-07-10T18:29:59.999Z', contestDateOnly.text);
 const contestInvalidDate = await req('POST', '/api/admin/contests', { token: admin, body: { title: 'QA Contest Invalid Date', category: 'Science Experiments', rules: 'These are QA rules for an invalid deadline.', deadline: '2027-02-30', status: 'open' } });
 check('contest rejects invalid calendar date 400', contestInvalidDate.status === 400, contestInvalidDate.text);
-const entry = await req('POST', '/api/videos', { token: user, body: { title: 'QA Contest Entry', description: 'Contest video entry description', videoUrl: 'https://example.com/entry.mp4', category: 'Physics', contestId } });
+const entry = await req('POST', '/api/videos', { token: user, body: { title: 'QA Contest Entry', description: 'Contest video entry description', videoUrl: 'https://www.youtube.com/live/qaLive00001', category: 'Physics', contestId } });
 check('contest entry video 201', entry.status === 201 && entry.json?.video?.contestId === contestId, entry.text);
 const entryId = entry.json?.video?._id;
 const vote1 = await req('POST', `/api/contests/${contestId}/vote`, { token: user, body: { submissionId: entryId }, headers: { 'x-forwarded-for': '198.51.100.31', 'user-agent': 'qa-voter-1' } });
 check('contest vote 200', vote1.status === 200 && vote1.json?.voted === true && vote1.json?.votesCount === 1, vote1.text);
 const voteDup = await req('POST', `/api/contests/${contestId}/vote`, { token: user, body: { submissionId: entryId }, headers: { 'x-forwarded-for': '198.51.100.31', 'user-agent': 'qa-voter-1' } });
 check('duplicate contest vote 429', voteDup.status === 429 && /Duplicate vote/.test(voteDup.json?.error || ''), voteDup.text);
-const voteNotEntry = await req('POST', `/api/contests/${contestId}/vote`, { token: user, body: { submissionId: uploadedVideoId }, headers: { 'x-forwarded-for': '198.51.100.32', 'user-agent': 'qa-voter-2' } });
+const voteNotEntry = await req('POST', `/api/contests/${contestId}/vote`, { token: user, body: { submissionId: approvedVideoId }, headers: { 'x-forwarded-for': '198.51.100.32', 'user-agent': 'qa-voter-2' } });
 check('vote for non-contest video 404', voteNotEntry.status === 404 && /submission not found/.test(voteNotEntry.json?.error || ''), voteNotEntry.text);
 const voteBadId = await req('POST', `/api/contests/${contestId}/vote`, { token: user, body: { submissionId: 'bogus' } });
 check('vote invalid submissionId 400', voteBadId.status === 400, voteBadId.text);
@@ -387,7 +387,7 @@ check('blocked word community post 422', blockedPost.status === 422 && /blocked 
 const postOverlapArticle = await req('POST', '/api/community/posts', { token: user, body: { title: 'QA Overlap Post', body: `My community post repeats ${overlapPhrase} and should be blocked.` } });
 check('community post overlapping published article 422', postOverlapArticle.status === 422 && (postOverlapArticle.json?.error || '').includes(overlapArticleTitle), postOverlapArticle.text);
 
-const videoOverlapArticle = await req('POST', '/api/videos', { token: user, body: { title: 'QA Overlap Video', description: `Video description repeats ${overlapPhrase} and should be blocked.`, videoUrl: 'https://example.com/overlap-video.mp4', category: 'Physics' } });
+const videoOverlapArticle = await req('POST', '/api/videos', { token: user, body: { title: 'QA Overlap Video', description: `Video description repeats ${overlapPhrase} and should be blocked.`, videoUrl: 'https://www.youtube.com/watch?v=qaOverlap01', category: 'Physics' } });
 check('video overlapping published article 422', videoOverlapArticle.status === 422 && (videoOverlapArticle.json?.error || '').includes(overlapArticleTitle), videoOverlapArticle.text);
 
 const commentOverlapArticle = await req('POST', `/api/community/posts/${postId}/comments`, { token: user, body: { body: `QA comment repeats ${overlapPhrase} and should be blocked.` } });
@@ -401,7 +401,7 @@ check('journal submission overlapping published article 422 before Quetext', jou
 
 // approved video/community-post sources for comment and short-title overlap rules
 const videoPhrase = `quartz meadow lantern orchard ${overlapTag}`;
-const sourceVideo = await req('POST', '/api/videos', { token: user, body: { title: `Overlap Source Video ${ts}`, description: `Source video description with ${videoPhrase} included.`, videoUrl: 'https://example.com/source-video.mp4', category: 'Physics' } });
+const sourceVideo = await req('POST', '/api/videos', { token: user, body: { title: `Overlap Source Video ${ts}`, description: `Source video description with ${videoPhrase} included.`, videoUrl: 'https://www.youtube.com/watch?v=qaSourceV01', category: 'Physics' } });
 check('overlap fixture video published', sourceVideo.status === 201 && UUID_RE.test(sourceVideo.json?.video?._id || ''), sourceVideo.text);
 const sourceVideoId = sourceVideo.json?.video?._id;
 const postOverlapVideo = await req('POST', '/api/community/posts', { token: user, body: { title: 'QA Post Overlap Video', body: `My post repeats approved video wording ${videoPhrase} inside.` } });
@@ -417,7 +417,7 @@ const commentOverlapPost = await req('POST', `/api/community/posts/${sourcePostI
 check('comment overlapping approved post 422', commentOverlapPost.status === 422 && (commentOverlapPost.json?.error || '').includes(`Overlap Source Post ${ts}`), commentOverlapPost.text);
 
 const shortTitle = `Zircon${overlapTag} Harbor`;
-const shortTitleVideo = await req('POST', '/api/videos', { token: user, body: { title: shortTitle, description: 'A short title QA video description used for overlap testing.', videoUrl: 'https://example.com/short-title.mp4', category: 'Physics' } });
+const shortTitleVideo = await req('POST', '/api/videos', { token: user, body: { title: shortTitle, description: 'A short title QA video description used for overlap testing.', videoUrl: 'https://www.youtube.com/watch?v=qaShortTtl1', category: 'Physics' } });
 check('short-title fixture video published', shortTitleVideo.status === 201, shortTitleVideo.text);
 const shortTitleVideoId = shortTitleVideo.json?.video?._id;
 const shortTitlePost = await req('POST', '/api/community/posts', { token: user, body: { title: shortTitle, body: 'A completely different body trying to reuse a short approved title.' } });
