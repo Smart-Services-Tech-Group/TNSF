@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AlertTriangle,
@@ -55,6 +55,33 @@ import {
 const API = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
 const ASSET_BASE = API.replace(/\/api$/, '');
 const ARTICLE_PATH = /^\/article\/([^/]+)\/?$/;
+
+const VIEW_PATHS = {
+  all: '/',
+  programs: '/programs',
+  projects: '/projects',
+  science: '/science',
+  opportunities: '/jobs-exams',
+  press: '/press-releases',
+  journals: '/journals',
+  community: '/community',
+  live: '/live',
+  learn: '/learn',
+  videos: '/videos',
+  contests: '/contests',
+};
+const PATH_TO_VIEW = Object.fromEntries(
+  Object.entries(VIEW_PATHS).map(([view, path]) => [path, view]),
+);
+
+function getNormalizedPath() {
+  const path = window.location.pathname.replace(/\/+$/, '');
+  return path || '/';
+}
+
+function getViewFromUrl() {
+  return PATH_TO_VIEW[getNormalizedPath().toLowerCase()] || 'all';
+}
 
 const GLOBAL_SOURCES = [
   { label: 'NASA Science', url: 'https://science.nasa.gov/' },
@@ -115,6 +142,14 @@ function excerpt(str = '', len = 175) {
   return s.length > len ? `${s.slice(0, len).trimEnd()}…` : s;
 }
 
+function LoadingNotice({ label = 'Loading…' }) {
+  return (
+    <p className="muted loading-msg" role="status">
+      <span className="loading-spinner" aria-hidden="true" /> {label}
+    </p>
+  );
+}
+
 function ContestEntries({ contestId, entries, canVote, onVote }) {
   const pager = usePagination(entries, 5, `${contestId}|${entries.length}`);
   if (!entries.length) return <p className="muted">No contest video entries yet.</p>;
@@ -137,7 +172,7 @@ function ContestEntries({ contestId, entries, canVote, onVote }) {
 
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [activeView, setActiveView] = useState('all'); // 'all' | 'science' | 'opportunities' | 'journals' | 'community' | 'live' | 'learn' | 'videos' | 'contests'
+  const [activeView, setActiveView] = useState(getViewFromUrl); // 'all' | 'science' | 'opportunities' | 'journals' | 'community' | 'live' | 'learn' | 'videos' | 'contests'
   const [token, setToken] = useState(localStorage.getItem('tnsf_member_token') || '');
   const [currentUser, setCurrentUser] = useState(null);
   const [authOpen, setAuthOpen] = useState(false);
@@ -155,6 +190,8 @@ function App() {
     newPassword: '',
   });
   const [authStatus, setAuthStatus] = useState({ error: '', info: '', previewToken: '' });
+  const [initialLoading, setInitialLoading] = useState(true);
+  const headerRef = useRef(null);
 
   // Core data states
   const [articles, setArticles] = useState([]);
@@ -344,6 +381,8 @@ function App() {
       }
     } catch {
       setDataError('Could not reach the server. Check your connection and try again.');
+    } finally {
+      setInitialLoading(false);
     }
   }
 
@@ -389,7 +428,35 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const syncRoute = () => setSelectedArticleSlug(getArticleSlugFromUrl());
+    const header = headerRef.current;
+    if (!header) return undefined;
+    const root = document.documentElement;
+    const updateOffset = () => {
+      const height = Math.ceil(header.getBoundingClientRect().height);
+      if (height > 0) root.style.setProperty('--site-header-height', `${height}px`);
+    };
+    updateOffset();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateOffset) : null;
+    observer?.observe(header);
+    window.addEventListener('resize', updateOffset);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateOffset);
+    };
+  }, [selectedArticleSlug]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const slug = getArticleSlugFromUrl();
+      setSelectedArticleSlug(slug);
+      if (!slug) setActiveView(getViewFromUrl());
+    };
+    if (!getArticleSlugFromUrl()) {
+      const path = getNormalizedPath();
+      if (path !== '/' && !PATH_TO_VIEW[path.toLowerCase()]) {
+        window.history.replaceState({}, '', '/');
+      }
+    }
     window.addEventListener('popstate', syncRoute);
     return () => window.removeEventListener('popstate', syncRoute);
   }, []);
@@ -584,6 +651,38 @@ function App() {
   const pagedContests = usePagination(contests, 4);
   const pagedAcademy = usePagination(academyProfiles, 2);
 
+  function navigateView(view) {
+    const nextView = Object.prototype.hasOwnProperty.call(VIEW_PATHS, view) ? view : 'all';
+    const target = VIEW_PATHS[nextView];
+    const current = `${window.location.pathname}${window.location.hash}`;
+    setActiveView(nextView);
+    setMenuOpen(false);
+    if (current !== target) {
+      window.history.pushState({ tnsfView: nextView }, '', target);
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }
+
+  function handleExplorePublications(e) {
+    if (activeView === 'all') return;
+    e.preventDefault();
+    navigateView('all');
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        document.getElementById('publications')?.scrollIntoView({ block: 'start' });
+      });
+    });
+  }
+
+  function renderKpi(value) {
+    return initialLoading ? (
+      <>
+        <span className="kpi-skeleton" aria-hidden="true" />
+        <span className="sr-only">Loading</span>
+      </>
+    ) : value;
+  }
+
   function openMemberLogin() {
     setAuthMode('login');
     setAuthStatus({ error: '', info: 'Sign in to contribute.', previewToken: '' });
@@ -749,14 +848,14 @@ function App() {
   if (selectedArticleSlug) {
     return (
       <div className="page">
-        <header className="site-header">
+        <header className="site-header" ref={headerRef}>
           <div className="top">
             <button
               type="button"
               className="btn ghost"
               onClick={() => {
                 setSelectedArticleSlug(null);
-                window.history.pushState({}, '', '/');
+                navigateView('all');
               }}
             >
               <ChevronLeft size={16} /> Back to TNSF Platform
@@ -826,7 +925,7 @@ function App() {
           <div className="topbar-actions">
             <span>{OFFICIAL_TNSF.phone}</span>
             <button type="button" className="pill-btn" onClick={() => setShowNotifs((s) => !s)}>
-              <Bell size={13} /> Notifications ({notifications.length})
+              <Bell size={13} /> Notifications ({initialLoading ? '…' : notifications.length})
             </button>
             {currentUser ? (
               <>
@@ -854,13 +953,13 @@ function App() {
         </div>
       </div>
 
-      <header className="site-header">
+      <header className="site-header" ref={headerRef}>
         <div className="top">
           <button
             type="button"
             className="brand"
             style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left' }}
-            onClick={() => setActiveView('all')}
+            onClick={() => navigateView('all')}
           >
             <span className="seal"><Microscope size={22} /></span>
             <span>
@@ -886,10 +985,7 @@ function App() {
                 key={key}
                 type="button"
                 className={activeView === key ? 'active' : ''}
-                onClick={() => {
-                  setActiveView(key);
-                  setMenuOpen(false);
-                }}
+                onClick={() => navigateView(key)}
               >
                 {label}
               </button>
@@ -923,7 +1019,9 @@ function App() {
             <button type="button" className="chip-btn" onClick={() => setShowNotifs(false)}><X size={14} /> Close</button>
           </div>
           <div className="grid-3">
-            {notifications.length ? pagedNotifications.pageItems.map((n) => (
+            {initialLoading ? (
+              <LoadingNotice label="Loading notifications…" />
+            ) : notifications.length ? pagedNotifications.pageItems.map((n) => (
               <div className="card" key={n._id}>
                 <span className="tag">{n.category || 'notice'} · {n.audienceRole || 'all'}</span>
                 <h3>{n.title}</h3>
@@ -940,6 +1038,11 @@ function App() {
       )}
 
       <main id="main-content">
+        {initialLoading && (
+          <div className="page-loading" role="status">
+            <span className="loading-spinner" aria-hidden="true" /> Loading latest platform content…
+          </div>
+        )}
         {dataError && <div className="banner-notice" role="alert">{dataError} <button type="button" className="chip-btn" onClick={() => loadAllData(articleQuery)}>Retry</button></div>}
         {/* HERO & TNSF CORE CLONE SECTIONS */}
         {(activeView === 'all' || activeView === 'science') && (
@@ -951,8 +1054,8 @@ function App() {
                 Coimbatore district science education project, open-access articles, science dashboard, live science feed, exams &amp; opportunities, journals, community discussions, live webinars, short science videos, and video contests.
               </p>
               <div className="actions">
-                <a className="btn primary" href="#publications">Explore Publications <ArrowUpRight size={16} /></a>
-                <button type="button" className="btn ghost" onClick={() => setActiveView('science')}>Science Dashboard &amp; Feed</button>
+                <a className="btn primary" href="#publications" onClick={handleExplorePublications}>Explore Publications <ArrowUpRight size={16} /></a>
+                <button type="button" className="btn ghost" onClick={() => navigateView('science')}>Science Dashboard &amp; Feed</button>
                 <a className="btn secondary" href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">
                   tnsf.co.in <ExternalLink size={15} />
                 </a>
@@ -962,11 +1065,11 @@ function App() {
               <span className="tag">PLATFORM SNAPSHOT</span>
               <h2>Science &amp; Education Hub</h2>
               <p>Explore science, education, research and community activities in Coimbatore.</p>
-              <div className="kpi-mini">
-                <div className="kpi-box"><b>{scienceStats.publishedArticles || articles.length}</b><span>Published Articles</span></div>
-                <div className="kpi-box"><b>{scienceStats.indexedJournals || journals.length}</b><span>Science Journals</span></div>
-                <div className="kpi-box"><b>{scienceStats.totalFeedItems || scienceFeed.length}</b><span>Science Feed Items</span></div>
-                <div className="kpi-box"><b>{videos.length}</b><span>Short Videos</span></div>
+              <div className="kpi-mini" aria-busy={initialLoading}>
+                <div className="kpi-box"><b>{renderKpi(scienceStats.publishedArticles || articles.length)}</b><span>Published Articles</span></div>
+                <div className="kpi-box"><b>{renderKpi(scienceStats.indexedJournals || journals.length)}</b><span>Science Journals</span></div>
+                <div className="kpi-box"><b>{renderKpi(scienceStats.totalFeedItems || scienceFeed.length)}</b><span>Science Feed Items</span></div>
+                <div className="kpi-box"><b>{renderKpi(videos.length)}</b><span>Short Videos</span></div>
               </div>
             </div>
           </section>
@@ -981,7 +1084,7 @@ function App() {
                   <p className="eyebrow">ABOUT TNSF &amp; SUBCOMMITTEES</p>
                   <h2>Tamil Nadu Science Forum Structure</h2>
                   <p className="muted">
-                    Independent district project inspired by <a href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">tnsf.co.in</a>. Official leadership rosters and district secretary lists are not invented here—manage verified records through the Admin Dashboard or consult official TNSF channels.
+                    Independent district project inspired by TNSF. Office bearers, district secretaries and member profiles appear here only after verification. For the latest official records, visit the <a href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">official TNSF directory <ExternalLink size={13} /></a>.
                   </p>
                 </div>
               </div>
@@ -1002,7 +1105,7 @@ function App() {
                 <div className="card">
                   <span className="tag">STATE OFFICE BEARERS &amp; EXECUTIVE</span>
                   <h3>Governance &amp; State Center</h3>
-                  <p>Official State Office Bearers and State Executive Committee details are maintained by TNSF rather than fabricated in code. Use the editorial workspace to add verified records when authorized.</p>
+                  <p>Official State Office Bearers and State Executive Committee details are maintained by the statewide TNSF organization rather than fabricated here. Only verified records are published on this portal; consult the official TNSF directory for the current roster.</p>
                   <div className="card-foot">
                     <span>{OFFICIAL_TNSF.stateCenterEmail}</span>
                     <a href={OFFICIAL_TNSF.homeUrl} target="_blank" rel="noopener noreferrer">TNSF Reference <ExternalLink size={13} /></a>
@@ -1029,7 +1132,9 @@ function App() {
                   <p className="muted">Milestones in the growth of the Tamil Nadu Science Forum movement and Coimbatore science activities.</p>
                 </div>
               </div>
-              {timeline.length ? (
+              {initialLoading ? (
+                <LoadingNotice label="Loading history timeline…" />
+              ) : timeline.length ? (
                 <>
                   <ol className="timeline">
                     {pagedTimeline.pageItems.map((item) => (
@@ -1055,7 +1160,9 @@ function App() {
                   <p className="muted">Verified member profiles and office bearers. Administrators maintain this directory.</p>
                 </div>
               </div>
-              {members.length ? (
+              {initialLoading ? (
+                <LoadingNotice label="Loading member profiles…" />
+              ) : members.length ? (
                 <>
                   <div className="grid-4">
                     {pagedMembers.pageItems.map((m) => (
@@ -1100,11 +1207,11 @@ function App() {
                   <p>Workshops, talent tests, science camps and teacher training programs.</p>
                   <ul className="mini-list">
                     {programs.slice(0, 3).map((p) => <li key={p._id}>{p.title}</li>)}
-                    {!programs.length && <li>Programs will be listed soon.</li>}
+                    {!initialLoading && !programs.length && <li>Programs will be listed soon.</li>}
                   </ul>
                   <div className="card-foot">
-                    <span>{programs.length} program{programs.length === 1 ? '' : 's'}</span>
-                    <button type="button" className="chip-btn" onClick={() => { setActiveView('programs'); window.scrollTo(0, 0); }}>
+                    <span>{initialLoading ? '…' : `${programs.length} program${programs.length === 1 ? '' : 's'}`}</span>
+                    <button type="button" className="chip-btn" onClick={() => navigateView('programs')}>
                       View Programs <ArrowUpRight size={12} />
                     </button>
                   </div>
@@ -1115,11 +1222,11 @@ function App() {
                   <p>Science projects, working models and research ideas by students.</p>
                   <ul className="mini-list">
                     {projects.slice(0, 3).map((p) => <li key={p._id}>{p.title}</li>)}
-                    {!projects.length && <li>Student projects will be showcased soon.</li>}
+                    {!initialLoading && !projects.length && <li>Student projects will be showcased soon.</li>}
                   </ul>
                   <div className="card-foot">
-                    <span>{projects.length} project{projects.length === 1 ? '' : 's'}</span>
-                    <button type="button" className="chip-btn" onClick={() => { setActiveView('projects'); window.scrollTo(0, 0); }}>
+                    <span>{initialLoading ? '…' : `${projects.length} project${projects.length === 1 ? '' : 's'}`}</span>
+                    <button type="button" className="chip-btn" onClick={() => navigateView('projects')}>
                       View Projects <ArrowUpRight size={12} />
                     </button>
                   </div>
@@ -1130,11 +1237,11 @@ function App() {
                   <p>Official press notes on science forum activities and events.</p>
                   <ul className="mini-list">
                     {pressReleases.slice(0, 3).map((p) => <li key={p._id}>{p.title}</li>)}
-                    {!pressReleases.length && <li>Press releases will be published soon.</li>}
+                    {!initialLoading && !pressReleases.length && <li>Press releases will be published soon.</li>}
                   </ul>
                   <div className="card-foot">
-                    <span>{pressReleases.length} release{pressReleases.length === 1 ? '' : 's'}</span>
-                    <button type="button" className="chip-btn" onClick={() => { setActiveView('press'); window.scrollTo(0, 0); }}>
+                    <span>{initialLoading ? '…' : `${pressReleases.length} release${pressReleases.length === 1 ? '' : 's'}`}</span>
+                    <button type="button" className="chip-btn" onClick={() => navigateView('press')}>
                       View Press Releases <ArrowUpRight size={12} />
                     </button>
                   </div>
@@ -1151,7 +1258,7 @@ function App() {
                   <p className="muted">Recent science news and discoveries from verified publishers and global science agencies.</p>
                 </div>
                 <div className="row-actions">
-                  <button type="button" className="chip-btn" onClick={() => { setActiveView('science'); window.scrollTo(0, 0); }}>
+                  <button type="button" className="chip-btn" onClick={() => navigateView('science')}>
                     Full Science Dashboard <ArrowUpRight size={12} />
                   </button>
                 </div>
@@ -1164,7 +1271,9 @@ function App() {
                 ))}
               </div>
               <div className="grid-3">
-                {scienceFeed.slice(0, 6).map((item) => (
+                {initialLoading ? (
+                  <LoadingNotice label="Loading latest science news…" />
+                ) : scienceFeed.slice(0, 6).map((item) => (
                   <article className="card" key={item._id}>
                     <span className="tag">{item.category}{item.isFeedItem ? ' · Live Feed' : ''}</span>
                     <h3>{item.title}</h3>
@@ -1175,7 +1284,7 @@ function App() {
                     </div>
                   </article>
                 ))}
-                {!scienceFeed.length && (
+                {!initialLoading && !scienceFeed.length && (
                   <p className="muted">
                     No live science items yet. NASA, ScienceDaily, Phys.org, Nature and WHO feeds refresh automatically;
                     if the server is offline, this section stays empty instead of showing sample content.
@@ -1249,7 +1358,9 @@ function App() {
                 </form>
               </div>
               <div className="grid-3">
-                {articles.length ? pagedArticles.pageItems.map((art) => (
+                {initialLoading ? (
+                  <LoadingNotice label="Loading published articles…" />
+                ) : articles.length ? pagedArticles.pageItems.map((art) => (
                   <article className="card" key={art._id}>
                     <span className="tag">{art.category || 'Science'}</span>
                     <h3>{art.title}</h3>
@@ -1324,7 +1435,9 @@ function App() {
                 <h3>Feed Distribution by Discipline</h3>
                 <p className="muted">Counts reflect stored science items across categories in the database.</p>
                 <div className="bar-chart">
-                  {Object.entries(scienceStats.disciplineCounts || {}).map(([cat, count]) => (
+                  {initialLoading ? (
+                    <LoadingNotice label="Loading science disciplines…" />
+                  ) : Object.entries(scienceStats.disciplineCounts || {}).map(([cat, count]) => (
                     <div className="bar-row" key={cat}>
                       <span>{cat}</span>
                       <div className="bar-track">
@@ -1360,7 +1473,9 @@ function App() {
             </div>
 
             <div className="grid-3">
-              {pagedScienceFeed.pageItems.map((item) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading live science feed…" />
+              ) : pagedScienceFeed.pageItems.map((item) => (
                 <article className="card" key={item._id}>
                   <span className="tag">{item.category}{item.isFeedItem ? ' · Live Feed' : ''}</span>
                   <h3>{item.title}</h3>
@@ -1371,7 +1486,7 @@ function App() {
                   </div>
                 </article>
               ))}
-              {!filteredScienceFeed.length && (
+              {!initialLoading && !filteredScienceFeed.length && (
                 <p className="muted">
                   {scienceFeed.length
                     ? 'No science items match this filter.'
@@ -1460,7 +1575,9 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {pagedOpportunities.pageItems.map((op) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading opportunities…" />
+              ) : pagedOpportunities.pageItems.map((op) => (
                 <article className="card" key={op._id}>
                   <span className="tag">{op.type}{op.isFeedItem ? ' · Live Feed' : ''}{op.isSampleData ? ' · Sample' : ''}</span>
                   <h3>{op.title}</h3>
@@ -1479,7 +1596,7 @@ function App() {
                   </div>
                 </article>
               ))}
-              {!filteredOpportunities.length && (
+              {!initialLoading && !filteredOpportunities.length && (
                 <p className="muted">
                   {opportunities.length
                     ? 'No jobs or exam notifications match this filter.'
@@ -1532,7 +1649,9 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {pagedJournals.pageItems.map((j) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading journal directory…" />
+              ) : pagedJournals.pageItems.map((j) => (
                 <article className="card" key={j._id}>
                   <span className="tag">{j.scope} · {j.accessType || 'Access info'}{j.isFeedItem ? ' · OpenAlex Live Index' : ''}</span>
                   <h3>{j.name}</h3>
@@ -1546,7 +1665,7 @@ function App() {
                   </div>
                 </article>
               ))}
-              {!filteredJournals.length && (
+              {!initialLoading && !filteredJournals.length && (
                 <p className="muted">
                   {journals.length
                     ? 'No journals match this filter.'
@@ -1611,7 +1730,9 @@ function App() {
             </div>
 
             <div className="grid-2">
-              {pagedPosts.pageItems.map((post) => {
+              {initialLoading ? (
+                <LoadingNotice label="Loading community posts…" />
+              ) : pagedPosts.pageItems.map((post) => {
                 const draft = commentDrafts[post._id] || { authorName: '', body: '' };
                 return (
                   <article className="card" key={post._id}>
@@ -1680,7 +1801,9 @@ function App() {
               <div className="card">
                 <span className="tag"><Tv size={12} /> TNSF LIVE SCHEDULE</span>
                 <h3>Sessions &amp; Registration</h3>
-                {pagedLiveSessions.pageItems.map((s) => (
+                {initialLoading ? (
+                  <LoadingNotice label="Loading live sessions…" />
+                ) : pagedLiveSessions.pageItems.map((s) => (
                   <div key={s._id} style={{ padding: '8px 0', borderBottom: '1px solid #eef2f6' }}>
                     <strong>{s.title}</strong> <span className="tag">{s.sessionType}</span>
                     <p className="muted">Speaker: {s.speaker} · {formatDate(s.scheduledAt)} · {s.attendeeCount || 0} registered</p>
@@ -1812,7 +1935,9 @@ function App() {
             </div>
 
             <div className="grid-3">
-              {pagedVideos.pageItems.map((v) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading short videos…" />
+              ) : pagedVideos.pageItems.map((v) => (
                 <article className="card" key={v._id}>
                   <span className="tag"><Video size={12} /> {v.category} · {v.creatorRole}</span>
                   <h3>{v.title}</h3>
@@ -1872,7 +1997,9 @@ function App() {
               <h3>Educational Video Contests &amp; Leaderboard</h3>
               {contestMsg && <p className="ok-msg">{contestMsg}</p>}
               <div className="grid-2">
-                {pagedContests.pageItems.map((c) => {
+                {initialLoading ? (
+                  <LoadingNotice label="Loading contests…" />
+                ) : pagedContests.pageItems.map((c) => {
                   const entries = contestSubmissions
                     .filter((s) => String(s.contestId) === String(c._id))
                     .sort((a, b) => (b.votesCount || 0) - (a.votesCount || 0));
@@ -1936,7 +2063,9 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {pagedPrograms.pageItems.map((p) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading programs…" />
+              ) : pagedPrograms.pageItems.map((p) => (
                 <article className="card program-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -1966,7 +2095,7 @@ function App() {
               ))}
             </div>
             <Pagination {...pagedPrograms} label="Programs pagination" />
-            {!filteredPrograms.length && (
+            {!initialLoading && !filteredPrograms.length && (
               <p className="muted">No programs match your search yet. Programs added by administrators will appear here.</p>
             )}
           </section>
@@ -2005,7 +2134,9 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {pagedProjects.pageItems.map((p) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading student projects…" />
+              ) : pagedProjects.pageItems.map((p) => (
                 <article className="card project-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -2041,7 +2172,7 @@ function App() {
               ))}
             </div>
             <Pagination {...pagedProjects} label="Student projects pagination" />
-            {!filteredProjects.length && (
+            {!initialLoading && !filteredProjects.length && (
               <p className="muted">No student projects match your search yet. Projects added by administrators will appear here.</p>
             )}
           </section>
@@ -2099,7 +2230,9 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {pagedPress.pageItems.map((p) => (
+              {initialLoading ? (
+                <LoadingNotice label="Loading press releases…" />
+              ) : pagedPress.pageItems.map((p) => (
                 <article className="card press-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -2125,7 +2258,7 @@ function App() {
               ))}
             </div>
             <Pagination {...pagedPress} label="Press releases pagination" />
-            {!filteredPress.length && (
+            {!initialLoading && !filteredPress.length && (
               <p className="muted">No press releases published yet. Check back soon for TNSF activity updates.</p>
             )}
           </section>
