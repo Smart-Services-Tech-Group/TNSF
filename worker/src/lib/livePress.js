@@ -25,6 +25,7 @@ function hostName(url) {
 function categoryForFeed(url, feedTitle) {
   const host = hostName(url).toLowerCase();
   if (host === 'tnsf.co.in') return 'TNSF Official Announcement';
+  if (host === 'bing.com' || host.endsWith('.bing.com')) return 'TNSF in the News';
   if (host === 'news.google.com' || host.endsWith('.google.com')) return 'TNSF in the News';
   return String(feedTitle || host || 'Press Release').slice(0, 100);
 }
@@ -155,7 +156,8 @@ export function createPressFeedService({
       });
       state.items = merged;
       state.fetchedAt = now();
-      state.expiresAt = state.fetchedAt + cacheTtl;
+      // Retry a partial failure sooner (5 min) while keeping the full TTL for healthy refreshes.
+      state.expiresAt = state.fetchedAt + (successful.length === feedUrls.length ? cacheTtl : Math.min(cacheTtl, 5 * 60 * 1000));
       state.lastSuccessAt = attemptAt;
     } else {
       state.expiresAt = now() + Math.min(cacheTtl, 60_000);

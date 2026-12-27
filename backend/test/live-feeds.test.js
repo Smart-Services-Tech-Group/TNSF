@@ -82,6 +82,20 @@ test('RSS 2.0, RDF and Atom feeds parse into common items', () => {
   assert.equal(atom.items[0].guid, 'urn:example:1');
 });
 
+test('Bing News RSS unwraps redirect links and keeps News:Source names', () => {
+  const bing = parseFeedXml(`<?xml version="1.0"?><rss version="2.0" xmlns:News="https://www.bing.com/news/search?q=x&amp;format=rss"><channel>
+    <title>"Tamil Nadu Science Forum" - BingNews</title>
+    <item><title>Forum raises science funding issue</title>
+      <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;tid=abc&amp;url=https%3a%2f%2fwww.thehindu.com%2fscience%2farticle1.ece&amp;c=1</link>
+      <description>Coverage summary</description>
+      <pubDate>Wed, 11 Mar 2026 02:30:00 GMT</pubDate>
+      <News:Source>The Hindu</News:Source></item>
+  </channel></rss>`);
+  assert.equal(bing.items.length, 1);
+  assert.equal(bing.items[0].link, 'https://www.thehindu.com/science/article1.ece');
+  assert.equal(bing.items[0].sourceName, 'The Hindu');
+});
+
 test('RSS parser rejects empty, invalid and unsupported documents', () => {
   assert.throws(() => parseFeedXml(''), /Empty/);
   assert.throws(() => parseFeedXml('<not-xml'), /Invalid/);
@@ -258,6 +272,30 @@ test('opportunity feed service caches, refreshes and keeps items when offline', 
   const empty = await emptyService.getItems();
   assert.equal(empty.items.length, 0);
   assert.equal(empty.status.configured, false);
+});
+
+test('partial feed failure retries sooner than the full cache TTL', async () => {
+  let clock = 1_000_000;
+  let fetchCount = 0;
+  const service = createOpportunityFeedService({
+    urls: 'https://jobs.example.org/rss,https://jobs.example.org/broken',
+    ttlMs: 45 * 60 * 1000,
+    now: () => clock,
+    fetcher: async (url) => {
+      fetchCount += 1;
+      if (String(url).includes('broken')) throw new Error('offline');
+      return fakeResponse(RSS);
+    },
+  });
+  const first = await service.getItems();
+  assert.equal(fetchCount, 2);
+  assert.equal(first.status.partial, true);
+  clock += 60 * 1000;
+  await service.getItems();
+  assert.equal(fetchCount, 2);
+  clock += 5 * 60 * 1000;
+  await service.getItems();
+  assert.equal(fetchCount, 4);
 });
 
 test('press feed URLs are validated and deduplicated', () => {

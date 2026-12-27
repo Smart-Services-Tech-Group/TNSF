@@ -89,14 +89,29 @@ function parseDate(...values) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+// Bing News RSS wraps article links in an apiclick redirect; unwrap the original URL.
+function resolveFeedLink(link) {
+  const raw = String(link || '').trim();
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    if ((host === 'bing.com' || host.endsWith('.bing.com')) && /\/news\/apiclick\.aspx$/i.test(url.pathname)) {
+      const target = url.searchParams.get('url');
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+  } catch { /* keep the original link */ }
+  return raw;
+}
+
 function normalizeItem(item) {
   const title = stripHtml(firstNonEmpty(item?.title, item?.['#text'])).slice(0, 300);
-  const link = linkOf(item);
+  const link = resolveFeedLink(linkOf(item));
   const summary = stripHtml(firstNonEmpty(item?.description, item?.summary, item?.encoded, item?.content)).slice(0, 3000);
   const guid = firstNonEmpty(item?.guid, item?.id, item?.['@_about'], item?.['@_id'], link);
   const publishedAt = parseDate(item?.pubDate, item?.published, item?.updated, item?.date, item?.created, item?.['@_updated']);
   const categories = categoriesOf(item);
-  const sourceName = stripHtml(firstNonEmpty(item?.source, item?.sourceName)).slice(0, 200);
+  const sourceName = stripHtml(firstNonEmpty(item?.source, item?.Source, item?.sourceName)).slice(0, 200);
   if (!title || !/^https?:\/\//i.test(link)) return null;
   return { title, link, summary, guid, publishedAt, categories, sourceName };
 }

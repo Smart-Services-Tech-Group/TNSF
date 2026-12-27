@@ -190,7 +190,8 @@ export function createOpportunityFeedService({
       });
       state.items = merged;
       state.fetchedAt = now();
-      state.expiresAt = state.fetchedAt + cacheTtl;
+      // Retry a partial failure sooner (5 min) while keeping the full TTL for healthy refreshes.
+      state.expiresAt = state.fetchedAt + (successful.length === feedUrls.length ? cacheTtl : Math.min(cacheTtl, 5 * 60 * 1000));
       state.lastSuccessAt = attemptAt;
     } else {
       state.expiresAt = now() + Math.min(cacheTtl, 60_000);

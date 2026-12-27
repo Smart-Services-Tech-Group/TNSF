@@ -11,14 +11,15 @@ function boundedNumber(value, fallback, min, max) {
   return Math.min(max, Math.max(min, parsed));
 }
 
-// Public Google News RSS queries (free, no API key) used when no custom feed URLs are configured.
+// Public RSS feeds (free, no API key) used when no custom feed URLs are configured.
+// Job aggregator feeds are keyword-filtered by the opportunity service; Bing News covers press mentions.
 const DEFAULT_OPPORTUNITY_FEED_URLS = [
-  'https://news.google.com/rss/search?q=TNPSC+OR+UPSC+OR+SSC+OR+RRB+recruitment+notification+when:60d&hl=en-IN&gl=IN&ceid=IN:en',
-  'https://news.google.com/rss/search?q=ISRO+OR+DRDO+OR+CSIR+OR+ICMR+OR+DST+recruitment+OR+fellowship+OR+internship+when:90d&hl=en-IN&gl=IN&ceid=IN:en',
+  'https://www.freejobalert.com/feed/',
+  'https://www.indgovtjobs.in/feeds/posts/default?alt=rss',
 ].join(',');
 const DEFAULT_PRESS_FEED_URLS = [
   'https://tnsf.co.in/category/announcements/feed/',
-  'https://news.google.com/rss/search?q=%22Tamil+Nadu+Science+Forum%22+when:365d&hl=en-IN&gl=IN&ceid=IN:en',
+  'https://www.bing.com/news/search?q=Tamil+Nadu+Science+Forum&format=RSS&setlang=en-IN&cc=IN',
 ].join(',');
 
 export const config = {
