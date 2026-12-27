@@ -268,6 +268,14 @@ test('opportunity feed service caches, refreshes and keeps items when offline', 
   assert.equal(fetchCount, 2);
   assert.equal(cachedFailure.items.length, 1);
 
+  const labeledService = createOpportunityFeedService({
+    urls: 'https://www.freejobalert.com/feed/',
+    fetcher: async () => fakeResponse(xml),
+  });
+  const labeled = await labeledService.getItems();
+  assert.equal(labeled.items[0].sourceName, 'FreeJobAlert');
+  assert.equal(labeled.items[0].organization, 'FreeJobAlert');
+
   const emptyService = createOpportunityFeedService({ urls: '', fetcher: async () => { throw new Error('unused'); } });
   const empty = await emptyService.getItems();
   assert.equal(empty.items.length, 0);

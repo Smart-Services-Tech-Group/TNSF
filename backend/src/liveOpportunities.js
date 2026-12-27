@@ -67,6 +67,18 @@ function hostName(url) {
   try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return 'External feed'; }
 }
 
+const FEED_SOURCE_LABELS = [
+  ['freejobalert.com', 'FreeJobAlert'],
+  ['indgovtjobs.in', 'IndGovtJobs'],
+];
+
+function sourceLabel(url, feedTitle) {
+  const host = hostName(url).toLowerCase();
+  const match = FEED_SOURCE_LABELS.find(([domain]) => host === domain || host.endsWith(`.${domain}`));
+  if (match) return match[1];
+  return String(feedTitle || hostName(url) || 'External feed').trim().slice(0, 200) || 'External feed';
+}
+
 function feedItemId(link) {
   return 'feed-' + crypto.createHash('sha1').update(String(link)).digest('hex').slice(0, 20);
 }
@@ -114,7 +126,7 @@ async function fetchSource(url, { fetcher, timeoutMs, maxItemsPerFeed }) {
   try {
     const xml = await fetchWithTimeout(url, { fetcher, timeoutMs });
     const parsed = parseFeedXml(xml);
-    const sourceName = (parsed.title || hostName(url)).slice(0, 200);
+    const sourceName = sourceLabel(url, parsed.title);
     const items = parsed.items
       .filter((item) => isRelevantOpportunity(`${item.title} ${item.summary} ${(item.categories || []).join(' ')}`))
       .map((item) => mapFeedItemToOpportunity(item, { name: sourceName, url }))
