@@ -275,6 +275,7 @@ function App() {
   const [projectQuery, setProjectQuery] = useState('');
   const [projectCategory, setProjectCategory] = useState('All');
   const [pressCategory, setPressCategory] = useState('All');
+  const [pressQuery, setPressQuery] = useState('');
   const [selectedPressSlug, setSelectedPressSlug] = useState(null);
 
   // Interactive Quiz state (Education through Entertainment)
@@ -656,10 +657,14 @@ function App() {
     () => ['All', ...Array.from(new Set(pressReleases.map((p) => p.category).filter(Boolean)))],
     [pressReleases],
   );
-  const filteredPress = useMemo(
-    () => pressReleases.filter((p) => pressCategory === 'All' || p.category === pressCategory),
-    [pressReleases, pressCategory],
-  );
+  const filteredPress = useMemo(() => {
+    const q = pressQuery.trim().toLowerCase();
+    return pressReleases.filter((p) => {
+      const categoryOk = pressCategory === 'All' || p.category === pressCategory;
+      const qOk = !q || `${p.title} ${p.summary} ${p.body} ${p.category} ${p.location} ${p.sourceName}`.toLowerCase().includes(q);
+      return categoryOk && qOk;
+    });
+  }, [pressReleases, pressCategory, pressQuery]);
   const selectedPress = pressReleases.find((p) => p.slug === selectedPressSlug) || null;
 
   const pagedScienceFeed = usePagination(filteredScienceFeed, 9, `${feedCategory}|${feedQuery}`);
@@ -669,7 +674,7 @@ function App() {
   const pagedPosts = usePagination(filteredPosts, 6, `${postTopic}|${posts.length}`);
   const pagedPrograms = usePagination(filteredPrograms, 9, `${programCategory}|${programQuery}`);
   const pagedProjects = usePagination(filteredProjects, 9, `${projectCategory}|${projectQuery}`);
-  const pagedPress = usePagination(filteredPress, 9, pressCategory);
+  const pagedPress = usePagination(filteredPress, 9, `${pressCategory}|${pressQuery}`);
   const pagedArticles = usePagination(articles, 9, articleQuery);
   const pagedIssues = usePagination(issues, 6);
   const pagedTimeline = usePagination(timeline, 6);
@@ -2294,6 +2299,16 @@ function App() {
                 <h2>Press Releases</h2>
                 <p className="muted">Official TNSF announcements and news coverage from live verified sources, plus admin-published press releases.</p>
               </div>
+              <div className="search-box">
+                <Search size={16} />
+                <input
+                  type="search"
+                  value={pressQuery}
+                  onChange={(e) => setPressQuery(e.target.value)}
+                  placeholder="Search press releases, news, sources..."
+                  aria-label="Search press releases"
+                />
+              </div>
             </div>
 
             {selectedPress && (
@@ -2376,7 +2391,11 @@ function App() {
             </div>
             <Pagination {...pagedPress} label="Press releases pagination" />
             {!initialLoading && !filteredPress.length && (
-              <p className="muted">No press releases published yet. Check back soon for TNSF activity updates.</p>
+              <p className="muted">
+                {pressReleases.length
+                  ? 'No press releases match this filter.'
+                  : 'No press releases published yet. Check back soon for TNSF activity updates.'}
+              </p>
             )}
             {pressFeed.configured && (
               <p className="muted" style={{ marginTop: 12 }}>
