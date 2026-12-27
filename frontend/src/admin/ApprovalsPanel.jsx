@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle, XCircle } from 'lucide-react';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 export default function ApprovalsPanel({ articles, api, onChanged }) {
   const [notice, setNotice] = useState('');
@@ -8,6 +9,7 @@ export default function ApprovalsPanel({ articles, api, onChanged }) {
 
   const pending = (articles || []).filter((a) => a.status === 'pending_approval');
   const reviewed = (articles || []).filter((a) => a.memberPublication && ['rejected', 'published'].includes(a.status)).slice(0, 12);
+  const pagedPending = usePagination(pending, 10);
 
   async function approve(article) {
     setNotice('');
@@ -55,10 +57,11 @@ export default function ApprovalsPanel({ articles, api, onChanged }) {
         {notice && <p className="ok" role="status">{notice}</p>}
         {error && <p className="alert" role="alert">{error}</p>}
         {pending.length ? (
-          <table>
-            <thead><tr><th>Article</th><th>Author</th><th>Submitted</th><th>Actions</th></tr></thead>
-            <tbody>
-              {pending.map((article) => (
+          <>
+            <table>
+              <thead><tr><th>Article</th><th>Author</th><th>Submitted</th><th>Actions</th></tr></thead>
+              <tbody>
+                {pagedPending.pageItems.map((article) => (
                 <tr key={article._id}>
                   <td>
                     <strong>{article.title}</strong>
@@ -80,10 +83,12 @@ export default function ApprovalsPanel({ articles, api, onChanged }) {
                       <XCircle size={14} /> Reject
                     </button>
                   </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <Pagination {...pagedPending} label="Pending approvals pagination" />
+          </>
         ) : <p className="muted">No member journal submissions are waiting for approval.</p>}
       </div>
 

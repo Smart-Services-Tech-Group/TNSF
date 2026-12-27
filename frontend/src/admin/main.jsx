@@ -22,6 +22,7 @@ import ApprovalsPanel from './ApprovalsPanel.jsx';
 import ProgramsPanel from './ProgramsPanel.jsx';
 import PressPanel from './PressPanel.jsx';
 import HomepagePanel from './HomepagePanel.jsx';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 const API = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
 
@@ -207,6 +208,11 @@ function App() {
   useEffect(() => {
     if (token) loadAll(token);
   }, [token]);
+
+  const pagedUsers = usePagination(users, 10, `${users.length}`);
+  const pagedPosts = usePagination(posts, 10, `${posts.length}`);
+  const pagedVideos = usePagination(videos, 10, `${videos.length}`);
+  const pagedAuditLogs = usePagination(auditLogs, 10);
 
   async function handleLogin(e) {
     e.preventDefault();
@@ -545,7 +551,7 @@ function App() {
               <table>
                 <thead><tr><th>Name / Email</th><th>Role</th><th>Verified</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
-                  {users.map((u) => (
+                  {pagedUsers.pageItems.map((u) => (
                     <tr key={u._id}>
                       <td><strong>{u.name}</strong><br /><small>{u.email}</small></td>
                       <td><span className="badge">{u.role}</span></td>
@@ -577,6 +583,7 @@ function App() {
                   ))}
                 </tbody>
               </table>
+              <Pagination {...pagedUsers} label="Users pagination" />
             </div>
           </>
         )}
@@ -588,7 +595,7 @@ function App() {
               <table>
                 <thead><tr><th>Post</th><th>Author</th><th>Reports</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
-                  {posts.map((p) => (
+                  {pagedPosts.pageItems.map((p) => (
                     <tr key={p._id}>
                       <td><strong>{p.title}</strong><br /><small>{p.body}</small></td>
                       <td>{p.authorName} ({p.authorRole})</td>
@@ -602,6 +609,7 @@ function App() {
                   ))}
                 </tbody>
               </table>
+              <Pagination {...pagedPosts} label="Community posts pagination" />
             </div>
 
             <div className="panel">
@@ -609,7 +617,7 @@ function App() {
               <table>
                 <thead><tr><th>Video</th><th>Creator</th><th>Reports</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
-                  {videos.map((v) => (
+                  {pagedVideos.pageItems.map((v) => (
                     <tr key={v._id}>
                       <td><strong>{v.title}</strong> ({v.category})</td>
                       <td>{v.creatorName}</td>
@@ -623,6 +631,7 @@ function App() {
                   ))}
                 </tbody>
               </table>
+              <Pagination {...pagedVideos} label="Short videos pagination" />
             </div>
           </>
         )}
@@ -745,7 +754,7 @@ function App() {
             <table>
               <thead><tr><th>Action</th><th>Actor</th><th>Target</th><th>Details</th><th>Time</th></tr></thead>
               <tbody>
-                {auditLogs.map((l) => (
+                {pagedAuditLogs.pageItems.map((l) => (
                   <tr key={l._id}>
                     <td><strong>{l.action}</strong></td>
                     <td>{l.actorEmail} ({l.actorRole})</td>
@@ -756,6 +765,7 @@ function App() {
                 ))}
               </tbody>
             </table>
+            <Pagination {...pagedAuditLogs} label="Audit logs pagination" />
           </div>
         )}
       </main>

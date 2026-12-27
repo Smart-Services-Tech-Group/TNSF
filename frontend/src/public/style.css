@@ -321,7 +321,7 @@ a.ticker-item:hover, a.ticker-item:focus-visible { color: #ffd699; text-decorati
 .source-pill:hover { background: var(--navy-light); text-decoration: none; }
 
 /* Government exam academy details */
-.academy-strip { margin-bottom: 22px; }
+.academy-strip { margin-bottom: 22px; display: grid; gap: 18px; }
 .academy-card { border-top: 4px solid var(--saffron); }
 .academy-tagline { color: var(--navy); font-weight: 700; }
 .academy-lists { margin-top: 4px; }

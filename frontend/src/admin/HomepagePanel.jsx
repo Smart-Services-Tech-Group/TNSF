@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 const emptyTimeline = { year: '', title: '', description: '', sortOrder: 0, status: 'published' };
 const emptyMember = {
@@ -27,6 +28,10 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const pagedTimeline = usePagination(timeline, 10, `${timeline.length}`);
+  const pagedMembers = usePagination(members, 10, `${members.length}`);
+  const pagedTicker = usePagination(ticker, 10, `${ticker.length}`);
 
   function applyAcademy(profile) {
     setAcademyId(profile._id);
@@ -187,7 +192,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Year</th><th>Title</th><th>Order</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
-            {timeline.map((item) => (
+            {pagedTimeline.pageItems.map((item) => (
               <tr key={item._id}>
                 <td><strong>{item.year}</strong></td>
                 <td>{item.title}<br /><small>{item.description}</small></td>
@@ -204,6 +209,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             {!timeline.length && <tr><td colSpan={5}>No timeline entries yet.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedTimeline} label="Timeline pagination" />
       </div>
 
       <div className="panel">
@@ -229,7 +235,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Member</th><th>Designation</th><th>District</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
-            {members.map((item) => (
+            {pagedMembers.pageItems.map((item) => (
               <tr key={item._id}>
                 <td><strong>{item.name}</strong><br /><small>{item.email}</small></td>
                 <td>{item.designation || '—'}</td>
@@ -246,6 +252,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             {!members.length && <tr><td colSpan={5}>No member profiles yet.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedMembers} label="Members pagination" />
       </div>
 
       <div className="panel">
@@ -264,7 +271,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Headline</th><th>Category</th><th>Order</th><th>Active</th><th>Actions</th></tr></thead>
           <tbody>
-            {ticker.map((item) => (
+            {pagedTicker.pageItems.map((item) => (
               <tr key={item._id}>
                 <td><strong>{item.text}</strong><br /><small>{item.linkUrl}</small></td>
                 <td>{item.category}</td>
@@ -281,6 +288,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             {!ticker.length && <tr><td colSpan={5}>No custom ticker headlines yet. Automatic headlines from press releases and the science feed still appear.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedTicker} label="Ticker headlines pagination" />
       </div>
     </>
   );

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, Upload } from 'lucide-react';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 const emptyProgram = {
   title: '', category: 'Science Program', summary: '', description: '', location: '',
@@ -28,6 +29,9 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const pagedPrograms = usePagination(programs, 10, `${programs.length}`);
+  const pagedProjects = usePagination(projects, 10, `${projects.length}`);
 
   async function load() {
     try {
@@ -136,7 +140,7 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Program</th><th>Dates</th><th>Status</th><th>Files</th><th>Actions</th></tr></thead>
           <tbody>
-            {programs.map((p) => (
+            {pagedPrograms.pageItems.map((p) => (
               <tr key={p._id}>
                 <td><strong>{p.title}</strong><br /><small>{p.category} · {p.location || 'Location not set'}</small></td>
                 <td>{[p.startDate, p.endDate].filter(Boolean).join(' → ') || '—'}</td>
@@ -155,6 +159,7 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
             {!programs.length && <tr><td colSpan={5}>No programs yet.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedPrograms} label="Programs pagination" />
       </div>
 
       <div className="panel">
@@ -191,7 +196,7 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Project</th><th>Students / School</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
-            {projects.map((p) => (
+            {pagedProjects.pageItems.map((p) => (
               <tr key={p._id}>
                 <td><strong>{p.title}</strong><br /><small>{p.category} · {p.projectYear || 'Year not set'}</small></td>
                 <td>{p.students || '—'}<br /><small>{p.school}{p.district ? ` · ${p.district}` : ''}</small></td>
@@ -207,6 +212,7 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
             {!projects.length && <tr><td colSpan={4}>No student projects yet.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedProjects} label="Student projects pagination" />
       </div>
     </>
   );

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import './style.css';
 import JournalSubmission from './JournalSubmission.jsx';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 import {
   ACTIVITIES,
   MAGAZINES,
@@ -112,6 +113,26 @@ function formatDateRange(start, end) {
 function excerpt(str = '', len = 175) {
   const s = String(str || '');
   return s.length > len ? `${s.slice(0, len).trimEnd()}…` : s;
+}
+
+function ContestEntries({ contestId, entries, canVote, onVote }) {
+  const pager = usePagination(entries, 5, `${contestId}|${entries.length}`);
+  if (!entries.length) return <p className="muted">No contest video entries yet.</p>;
+  return (
+    <>
+      {pager.pageItems.map((entry, idx) => (
+        <div key={entry._id} className="card-foot">
+          <span>#{pager.startIndex + idx} {entry.title} ({entry.creatorName}) — <strong>{entry.votesCount || 0} votes</strong></span>
+          {canVote && (
+            <button type="button" className="chip-btn" onClick={() => onVote(contestId, entry._id)}>
+              Vote
+            </button>
+          )}
+        </div>
+      ))}
+      <Pagination {...pager} label="Contest entries pagination" />
+    </>
+  );
 }
 
 function App() {
@@ -232,7 +253,7 @@ function App() {
     try {
       const [artRes, issRes, sciRes, oppRes, jouRes, liveRes, vidRes, conRes, postRes, notifRes,
         progRes, projRes, pressRes, homeRes, academyRes, headRes] = await Promise.all([
-        fetch(`${API}/articles?limit=12&q=${encodeURIComponent(qArt)}`),
+        fetch(`${API}/articles?limit=50&q=${encodeURIComponent(qArt)}`),
         fetch(`${API}/issues`),
         fetch(`${API}/science-feed`),
         fetch(`${API}/opportunities`),
@@ -545,6 +566,23 @@ function App() {
     [pressReleases, pressCategory],
   );
   const selectedPress = pressReleases.find((p) => p.slug === selectedPressSlug) || null;
+
+  const pagedScienceFeed = usePagination(filteredScienceFeed, 9, `${feedCategory}|${feedQuery}`);
+  const pagedOpportunities = usePagination(filteredOpportunities, 9, `${oppType}|${oppQuery}`);
+  const pagedJournals = usePagination(filteredJournals, 9, `${journalScope}|${journalQuery}`);
+  const pagedVideos = usePagination(filteredVideos, 9, `${videoCategory}|${videos.length}`);
+  const pagedPosts = usePagination(filteredPosts, 6, `${postTopic}|${posts.length}`);
+  const pagedPrograms = usePagination(filteredPrograms, 9, `${programCategory}|${programQuery}`);
+  const pagedProjects = usePagination(filteredProjects, 9, `${projectCategory}|${projectQuery}`);
+  const pagedPress = usePagination(filteredPress, 9, pressCategory);
+  const pagedArticles = usePagination(articles, 9, articleQuery);
+  const pagedIssues = usePagination(issues, 6);
+  const pagedTimeline = usePagination(timeline, 6);
+  const pagedMembers = usePagination(members, 8);
+  const pagedNotifications = usePagination(notifications, 6);
+  const pagedLiveSessions = usePagination(liveSessions, 4);
+  const pagedContests = usePagination(contests, 4);
+  const pagedAcademy = usePagination(academyProfiles, 2);
 
   function openMemberLogin() {
     setAuthMode('login');
@@ -885,7 +923,7 @@ function App() {
             <button type="button" className="chip-btn" onClick={() => setShowNotifs(false)}><X size={14} /> Close</button>
           </div>
           <div className="grid-3">
-            {notifications.length ? notifications.map((n) => (
+            {notifications.length ? pagedNotifications.pageItems.map((n) => (
               <div className="card" key={n._id}>
                 <span className="tag">{n.category || 'notice'} · {n.audienceRole || 'all'}</span>
                 <h3>{n.title}</h3>
@@ -897,6 +935,7 @@ function App() {
               </div>
             )) : <p className="muted">No notifications available yet.</p>}
           </div>
+          <Pagination {...pagedNotifications} label="Notifications pagination" />
         </section>
       )}
 
@@ -991,17 +1030,20 @@ function App() {
                 </div>
               </div>
               {timeline.length ? (
-                <ol className="timeline">
-                  {timeline.map((item) => (
-                    <li className="timeline-item" key={item._id}>
-                      <span className="timeline-year">{item.year}</span>
-                      <div className="timeline-content">
-                        <h3>{item.title}</h3>
-                        {item.description && <p>{item.description}</p>}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                <>
+                  <ol className="timeline">
+                    {pagedTimeline.pageItems.map((item) => (
+                      <li className="timeline-item" key={item._id}>
+                        <span className="timeline-year">{item.year}</span>
+                        <div className="timeline-content">
+                          <h3>{item.title}</h3>
+                          {item.description && <p>{item.description}</p>}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                  <Pagination {...pagedTimeline} label="History timeline pagination" />
+                </>
               ) : <p className="muted">History timeline entries are being compiled. Administrators can add verified milestones from the Admin Dashboard.</p>}
             </section>
 
@@ -1014,29 +1056,32 @@ function App() {
                 </div>
               </div>
               {members.length ? (
-                <div className="grid-4">
-                  {members.map((m) => (
-                    <article className="card member-card" key={m._id}>
-                      {m.photoUrl ? (
-                        <img className="member-photo" src={assetUrl(m.photoUrl)} alt={m.name} loading="lazy" />
-                      ) : (
-                        <span className="member-avatar" aria-hidden="true">{String(m.name || 'T').slice(0, 1).toUpperCase()}</span>
-                      )}
-                      <h3>{m.name}</h3>
-                      {m.designation && <p className="member-role">{m.designation}</p>}
-                      <span className="tag"><MapPin size={11} /> {m.district || 'Tamil Nadu'}</span>
-                      {m.bio && <p>{m.bio}</p>}
-                      {(m.profileUrl || m.email) && (
-                        <div className="card-foot">
-                          <span>{m.email || 'TNSF Member'}</span>
-                          {m.profileUrl && (
-                            <a href={m.profileUrl} target="_blank" rel="noopener noreferrer">Profile <ExternalLink size={12} /></a>
-                          )}
-                        </div>
-                      )}
-                    </article>
-                  ))}
-                </div>
+                <>
+                  <div className="grid-4">
+                    {pagedMembers.pageItems.map((m) => (
+                      <article className="card member-card" key={m._id}>
+                        {m.photoUrl ? (
+                          <img className="member-photo" src={assetUrl(m.photoUrl)} alt={m.name} loading="lazy" />
+                        ) : (
+                          <span className="member-avatar" aria-hidden="true">{String(m.name || 'T').slice(0, 1).toUpperCase()}</span>
+                        )}
+                        <h3>{m.name}</h3>
+                        {m.designation && <p className="member-role">{m.designation}</p>}
+                        <span className="tag"><MapPin size={11} /> {m.district || 'Tamil Nadu'}</span>
+                        {m.bio && <p>{m.bio}</p>}
+                        {(m.profileUrl || m.email) && (
+                          <div className="card-foot">
+                            <span>{m.email || 'TNSF Member'}</span>
+                            {m.profileUrl && (
+                              <a href={m.profileUrl} target="_blank" rel="noopener noreferrer">Profile <ExternalLink size={12} /></a>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                  <Pagination {...pagedMembers} label="Members pagination" />
+                </>
               ) : <p className="muted">Member profiles will appear here once added by administrators.</p>}
             </section>
 
@@ -1204,7 +1249,7 @@ function App() {
                 </form>
               </div>
               <div className="grid-3">
-                {articles.length ? articles.map((art) => (
+                {articles.length ? pagedArticles.pageItems.map((art) => (
                   <article className="card" key={art._id}>
                     <span className="tag">{art.category || 'Science'}</span>
                     <h3>{art.title}</h3>
@@ -1228,12 +1273,13 @@ function App() {
                   </article>
                 )) : <p className="muted">No published articles yet. Published articles from the Admin Dashboard will appear here.</p>}
               </div>
+              <Pagination {...pagedArticles} label="Articles pagination" />
 
               {issues.length > 0 && (
                 <div style={{ marginTop: 24 }}>
                   <h3>Journal Issues</h3>
                   <div className="grid-3">
-                    {issues.map((iss) => (
+                    {pagedIssues.pageItems.map((iss) => (
                       <div className="card" key={iss._id}>
                         <span className="tag">{iss.magazine || 'TNSF'} · Vol {iss.volume}, Issue {iss.issueNumber}</span>
                         <h3>{iss.title}</h3>
@@ -1245,6 +1291,7 @@ function App() {
                       </div>
                     ))}
                   </div>
+                  <Pagination {...pagedIssues} label="Journal issues pagination" />
                 </div>
               )}
             </section>
@@ -1313,7 +1360,7 @@ function App() {
             </div>
 
             <div className="grid-3">
-              {filteredScienceFeed.map((item) => (
+              {pagedScienceFeed.pageItems.map((item) => (
                 <article className="card" key={item._id}>
                   <span className="tag">{item.category}{item.isFeedItem ? ' · Live Feed' : ''}</span>
                   <h3>{item.title}</h3>
@@ -1332,6 +1379,7 @@ function App() {
                 </p>
               )}
             </div>
+            <Pagination {...pagedScienceFeed} label="Science feed pagination" />
             <p className="muted" style={{ marginTop: 12 }}>
               Live sources: {scienceSources.length ? scienceSources.map((s) => s.name).join(', ') : 'not configured'}
               {scienceFeedStatus?.completedAt ? ` · Last refresh: ${formatDate(scienceFeedStatus.completedAt)} · ${scienceFeedStatus.message}` : ''}
@@ -1359,9 +1407,10 @@ function App() {
               </div>
             </div>
             {academyProfiles.length > 0 && (
-              <div className="academy-strip" id="academy">
-                {academyProfiles.map((academy) => (
-                  <div className="card academy-card" key={academy._id}>
+              <>
+                <div className="academy-strip" id="academy">
+                  {pagedAcademy.pageItems.map((academy) => (
+                    <div className="card academy-card" key={academy._id}>
                     <span className="tag"><GraduationCap size={12} /> GOVERNMENT EXAMS &amp; JOBS</span>
                     <h3>{academy.name}</h3>
                     {academy.tagline && <p className="academy-tagline">{academy.tagline}</p>}
@@ -1392,9 +1441,11 @@ function App() {
                         <a href={academy.websiteUrl} target="_blank" rel="noopener noreferrer">Visit Academy <ExternalLink size={13} /></a>
                       )}
                     </div>
-                  </div>
-                ))}
-              </div>
+                    </div>
+                  ))}
+                </div>
+                <Pagination {...pagedAcademy} label="Academy profiles pagination" />
+              </>
             )}
             <div className="filter-bar">
               {['All', 'Government Exam', 'Government Job', 'Research Vacancy', 'Private Science Job', 'Internship', 'Fellowship', 'Scholarship'].map((t) => (
@@ -1409,7 +1460,7 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {filteredOpportunities.map((op) => (
+              {pagedOpportunities.pageItems.map((op) => (
                 <article className="card" key={op._id}>
                   <span className="tag">{op.type}{op.isFeedItem ? ' · Live Feed' : ''}{op.isSampleData ? ' · Sample' : ''}</span>
                   <h3>{op.title}</h3>
@@ -1436,6 +1487,7 @@ function App() {
                 </p>
               )}
             </div>
+            <Pagination {...pagedOpportunities} label="Opportunities pagination" />
             {opportunityFeed.configured && (
               <p className="muted" style={{ marginTop: 12 }}>
                 Jobs &amp; Exams feed items are keyword-filtered and labelled separately from admin-published notifications.
@@ -1480,7 +1532,7 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {filteredJournals.map((j) => (
+              {pagedJournals.pageItems.map((j) => (
                 <article className="card" key={j._id}>
                   <span className="tag">{j.scope} · {j.accessType || 'Access info'}{j.isFeedItem ? ' · OpenAlex Live Index' : ''}</span>
                   <h3>{j.name}</h3>
@@ -1502,6 +1554,7 @@ function App() {
                 </p>
               )}
             </div>
+            <Pagination {...pagedJournals} label="Journals pagination" />
           </section>
         )}
 
@@ -1558,7 +1611,7 @@ function App() {
             </div>
 
             <div className="grid-2">
-              {filteredPosts.map((post) => {
+              {pagedPosts.pageItems.map((post) => {
                 const draft = commentDrafts[post._id] || { authorName: '', body: '' };
                 return (
                   <article className="card" key={post._id}>
@@ -1609,6 +1662,7 @@ function App() {
                 );
               })}
             </div>
+            <Pagination {...pagedPosts} label="Community posts pagination" />
           </section>
         )}
 
@@ -1626,7 +1680,7 @@ function App() {
               <div className="card">
                 <span className="tag"><Tv size={12} /> TNSF LIVE SCHEDULE</span>
                 <h3>Sessions &amp; Registration</h3>
-                {liveSessions.map((s) => (
+                {pagedLiveSessions.pageItems.map((s) => (
                   <div key={s._id} style={{ padding: '8px 0', borderBottom: '1px solid #eef2f6' }}>
                     <strong>{s.title}</strong> <span className="tag">{s.sessionType}</span>
                     <p className="muted">Speaker: {s.speaker} · {formatDate(s.scheduledAt)} · {s.attendeeCount || 0} registered</p>
@@ -1636,6 +1690,7 @@ function App() {
                     </div>
                   </div>
                 ))}
+                <Pagination {...pagedLiveSessions} label="Live sessions pagination" />
                 {currentUser ? (<form onSubmit={registerLiveSession} className="form-grid" style={{ marginTop: 12 }}>
                   <label>
                     Select Session
@@ -1757,7 +1812,7 @@ function App() {
             </div>
 
             <div className="grid-3">
-              {filteredVideos.map((v) => (
+              {pagedVideos.pageItems.map((v) => (
                 <article className="card" key={v._id}>
                   <span className="tag"><Video size={12} /> {v.category} · {v.creatorRole}</span>
                   <h3>{v.title}</h3>
@@ -1810,13 +1865,14 @@ function App() {
                 </article>
               ))}
             </div>
+            <Pagination {...pagedVideos} label="Short videos pagination" />
 
             {/* CONTESTS & LEADERBOARD */}
             <div style={{ marginTop: 28 }}>
               <h3>Educational Video Contests &amp; Leaderboard</h3>
               {contestMsg && <p className="ok-msg">{contestMsg}</p>}
               <div className="grid-2">
-                {contests.map((c) => {
+                {pagedContests.pageItems.map((c) => {
                   const entries = contestSubmissions
                     .filter((s) => String(s.contestId) === String(c._id))
                     .sort((a, b) => (b.votesCount || 0) - (a.votesCount || 0));
@@ -1831,21 +1887,18 @@ function App() {
                       ) : null}
                       <div>
                         <strong>Leaderboard &amp; Voting:</strong>
-                        {entries.length ? entries.map((entry, idx) => (
-                          <div key={entry._id} className="card-foot">
-                            <span>#{idx + 1} {entry.title} ({entry.creatorName}) — <strong>{entry.votesCount || 0} votes</strong></span>
-                            {c.status === 'open' && (
-                              <button type="button" className="chip-btn" onClick={() => voteContestSubmission(c._id, entry._id)}>
-                                Vote
-                              </button>
-                            )}
-                          </div>
-                        )) : <p className="muted">No contest video entries yet.</p>}
+                        <ContestEntries
+                          contestId={c._id}
+                          entries={entries}
+                          canVote={c.status === 'open'}
+                          onVote={voteContestSubmission}
+                        />
                       </div>
                     </div>
                   );
                 })}
               </div>
+              <Pagination {...pagedContests} label="Contests pagination" />
             </div>
           </section>
         )}
@@ -1883,7 +1936,7 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {filteredPrograms.map((p) => (
+              {pagedPrograms.pageItems.map((p) => (
                 <article className="card program-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -1912,6 +1965,7 @@ function App() {
                 </article>
               ))}
             </div>
+            <Pagination {...pagedPrograms} label="Programs pagination" />
             {!filteredPrograms.length && (
               <p className="muted">No programs match your search yet. Programs added by administrators will appear here.</p>
             )}
@@ -1951,7 +2005,7 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {filteredProjects.map((p) => (
+              {pagedProjects.pageItems.map((p) => (
                 <article className="card project-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -1986,6 +2040,7 @@ function App() {
                 </article>
               ))}
             </div>
+            <Pagination {...pagedProjects} label="Student projects pagination" />
             {!filteredProjects.length && (
               <p className="muted">No student projects match your search yet. Projects added by administrators will appear here.</p>
             )}
@@ -2044,7 +2099,7 @@ function App() {
               ))}
             </div>
             <div className="grid-3">
-              {filteredPress.map((p) => (
+              {pagedPress.pageItems.map((p) => (
                 <article className="card press-card" key={p._id}>
                   {p.coverImageUrl && (
                     <img className="card-cover" src={assetUrl(p.coverImageUrl)} alt={p.title} loading="lazy" />
@@ -2069,6 +2124,7 @@ function App() {
                 </article>
               ))}
             </div>
+            <Pagination {...pagedPress} label="Press releases pagination" />
             {!filteredPress.length && (
               <p className="muted">No press releases published yet. Check back soon for TNSF activity updates.</p>
             )}

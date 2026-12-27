@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, Upload } from 'lucide-react';
+import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 const emptyPress = {
   title: '', slug: '', category: 'Science Forum Activity', location: 'Coimbatore',
@@ -20,6 +21,8 @@ export default function PressPanel({ api, onChanged, canDelete }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const pagedItems = usePagination(items, 10, `${items.length}`);
 
   async function load() {
     try {
@@ -117,7 +120,7 @@ export default function PressPanel({ api, onChanged, canDelete }) {
         <table>
           <thead><tr><th>Release</th><th>Category</th><th>Published</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
-            {items.map((item) => (
+            {pagedItems.pageItems.map((item) => (
               <tr key={item._id}>
                 <td><strong>{item.title}</strong><br /><small>{item.slug}</small></td>
                 <td>{item.category}<br /><small>{item.location}</small></td>
@@ -134,6 +137,7 @@ export default function PressPanel({ api, onChanged, canDelete }) {
             {!items.length && <tr><td colSpan={5}>No press releases yet. <Plus size={13} /> Create one above.</td></tr>}
           </tbody>
         </table>
+        <Pagination {...pagedItems} label="Press releases pagination" />
       </div>
     </>
   );
