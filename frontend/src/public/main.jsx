@@ -16,7 +16,6 @@ import {
   ExternalLink,
   FileText,
   Flag,
-  Globe2,
   GraduationCap,
   Heart,
   LogIn,
@@ -82,15 +81,6 @@ function getNormalizedPath() {
 function getViewFromUrl() {
   return PATH_TO_VIEW[getNormalizedPath().toLowerCase()] || 'all';
 }
-
-const GLOBAL_SOURCES = [
-  { label: 'NASA Science', url: 'https://science.nasa.gov/' },
-  { label: 'ISRO', url: 'https://www.isro.gov.in/' },
-  { label: 'Nature News', url: 'https://www.nature.com/news' },
-  { label: 'Science News', url: 'https://www.science.org/news' },
-  { label: 'UNEP', url: 'https://www.unep.org/news-and-stories' },
-  { label: 'WHO News', url: 'https://www.who.int/news-room' },
-];
 
 function assetUrl(url) {
   if (!url) return '';
@@ -1277,89 +1267,6 @@ function App() {
               </div>
             </section>
 
-            {/* HOMEPAGE: LATEST SCIENTIFIC HAPPENINGS AROUND THE WORLD */}
-            <section id="world-science" className="section">
-              <div className="section-head">
-                <div>
-                  <p className="eyebrow">GLOBAL SCIENCE WATCH</p>
-                  <h2>Latest Scientific Happenings Around the World</h2>
-                  <p className="muted">Recent science news and discoveries from verified publishers and global science agencies.</p>
-                </div>
-                <div className="row-actions">
-                  <button type="button" className="chip-btn" onClick={() => navigateView('science')}>
-                    Full Science Dashboard <ArrowUpRight size={12} />
-                  </button>
-                </div>
-              </div>
-              <div className="world-sources">
-                {GLOBAL_SOURCES.map((src) => (
-                  <a key={src.label} className="source-pill" href={src.url} target="_blank" rel="noopener noreferrer">
-                    <Globe2 size={13} /> {src.label} <ExternalLink size={11} />
-                  </a>
-                ))}
-              </div>
-              <div className="grid-3">
-                {initialLoading ? (
-                  <LoadingNotice label="Loading latest science news…" />
-                ) : scienceFeed.slice(0, 6).map((item) => (
-                  <article className="card" key={item._id}>
-                    <span className="tag">{item.category}{item.isFeedItem ? ' · Live Feed' : ''}</span>
-                    <h3>{item.title}</h3>
-                    <p>{excerpt(item.summary, 180)}</p>
-                    <div className="card-foot">
-                      <span>{item.publisher} · {formatDate(item.publishedAt)}</span>
-                      <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">Source <ExternalLink size={12} /></a>
-                    </div>
-                  </article>
-                ))}
-                {!initialLoading && !scienceFeed.length && (
-                  <p className="muted">
-                    No live science items yet. NASA, ScienceDaily, Phys.org, Nature and WHO feeds refresh automatically;
-                    if the server is offline, this section stays empty instead of showing sample content.
-                  </p>
-                )}
-              </div>
-            </section>
-
-            {/* MAGAZINES, SUBSCRIPTIONS, PUBLICATIONS & ACTIVITIES */}
-            <section id="magazines" className="section section-alt">
-              <div className="section-head">
-                <div>
-                  <p className="eyebrow">MAGAZINES, SUBSCRIPTIONS &amp; ACTIVITIES</p>
-                  <h2>Periodicals &amp; Statewide Programs</h2>
-                </div>
-                <a className="btn ghost" href={OFFICIAL_TNSF.subscriptionsUrl} target="_blank" rel="noopener noreferrer">
-                  Subscriptions Page <ExternalLink size={15} />
-                </a>
-              </div>
-              <div className="grid-3">
-                {MAGAZINES.map((mag) => (
-                  <div className="card" key={mag.name}>
-                    <span className="tag">{mag.language} · {mag.audience}</span>
-                    <h3>{mag.name}</h3>
-                    <p>{mag.note}</p>
-                    <div className="card-foot">
-                      <span>Periodical</span>
-                      <a href={mag.url} target="_blank" rel="noopener noreferrer">Subscription Info <ExternalLink size={13} /></a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="grid-2" style={{ marginTop: 18 }}>
-                {ACTIVITIES.map((act) => (
-                  <div className="card" key={act.title}>
-                    <span className="tag">ACTIVITY &amp; BOOKS</span>
-                    <h3>{act.title}</h3>
-                    <p>{act.description}</p>
-                    <div className="card-foot">
-                      <span>TNSF Program</span>
-                      <a href={act.url} target="_blank" rel="noopener noreferrer">View Details <ExternalLink size={13} /></a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
             {/* ARTICLES, PDF RESOURCES & JOURNAL ISSUES */}
             <section id="publications" className="section">
               <div className="section-head">
@@ -2093,6 +2000,7 @@ function App() {
 
         {/* PROGRAMS PAGE */}
         {activeView === 'programs' && (
+          <>
           <section className="section" id="programs-page">
             <div className="section-head">
               <div>
@@ -2160,6 +2068,44 @@ function App() {
               <p className="muted">No programs match your search yet. Programs added by administrators will appear here.</p>
             )}
           </section>
+          <section id="magazines" className="section section-alt">
+            <div className="section-head">
+              <div>
+                <p className="eyebrow">MAGAZINES, SUBSCRIPTIONS &amp; ACTIVITIES</p>
+                <h2>Periodicals &amp; Statewide Programs</h2>
+              </div>
+              <a className="btn ghost" href={OFFICIAL_TNSF.subscriptionsUrl} target="_blank" rel="noopener noreferrer">
+                Subscriptions Page <ExternalLink size={15} />
+              </a>
+            </div>
+            <div className="grid-3">
+              {MAGAZINES.map((mag) => (
+                <div className="card" key={mag.name}>
+                  <span className="tag">{mag.language} · {mag.audience}</span>
+                  <h3>{mag.name}</h3>
+                  <p>{mag.note}</p>
+                  <div className="card-foot">
+                    <span>Periodical</span>
+                    <a href={mag.url} target="_blank" rel="noopener noreferrer">Subscription Info <ExternalLink size={13} /></a>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid-2" style={{ marginTop: 18 }}>
+              {ACTIVITIES.map((act) => (
+                <div className="card" key={act.title}>
+                  <span className="tag">ACTIVITY &amp; BOOKS</span>
+                  <h3>{act.title}</h3>
+                  <p>{act.description}</p>
+                  <div className="card-foot">
+                    <span>TNSF Program</span>
+                    <a href={act.url} target="_blank" rel="noopener noreferrer">View Details <ExternalLink size={13} /></a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+          </>
         )}
 
         {/* STUDENT PROJECTS PAGE */}

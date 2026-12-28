@@ -323,15 +323,6 @@ a.ticker-item:hover, a.ticker-item:focus-visible { color: #ffd699; text-decorati
 .mini-list { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .mini-list li { margin-bottom: 3px; }
 
-/* World science watch */
-.world-sources { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.source-pill {
-  display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border);
-  background: var(--white); color: var(--navy); border-radius: 999px;
-  padding: 5px 12px; font-size: 12px; font-weight: 600;
-}
-.source-pill:hover { background: var(--navy-light); text-decoration: none; }
-
 /* Government exam academy details */
 .academy-strip { margin-bottom: 22px; display: grid; gap: 18px; }
 .academy-card { border-top: 4px solid var(--saffron); }
