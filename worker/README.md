@@ -29,6 +29,12 @@ as-is from `backend/src/server.js` (copied to `src/app.js`); only the runtime pl
   (login limiter: 20 attempts per 15 minutes; a deploy/isolate restart clears it).
 - **API domain**: deployed at `https://tnsf-api.sstgtech.workers.dev` (Workers subdomain `sstgtech`), with the
   Pages frontend built using `VITE_API_BASE=https://tnsf-api.sstgtech.workers.dev/api` and `CORS_ORIGINS=https://tnsf.pages.dev`.
+  The Pages project `tnsf` is also connected to GitHub (`smartservicestechgroupsstg-dev/TNSF`, branch `main`, root
+  `frontend`, build `npm run build`), so every push triggers an automatic rebuild. Its Production **and** Preview
+  `VITE_API_BASE` environment variables must stay set to `https://tnsf-api.sstgtech.workers.dev/api`; if they point to
+  the old `tnsf-api.smartservicestechgroupsstg.workers.dev` URL, the auto-built bundle talks to the dead API and both
+  the public and admin pages show fetch errors. Manual fallback:
+  `$env:VITE_API_BASE='https://tnsf-api.sstgtech.workers.dev/api'; npm.cmd run build; npx.cmd wrangler pages deploy dist --project-name tnsf --branch main`.
 
 ## Bindings / vars / secrets
 
