@@ -68,6 +68,17 @@ Upgrade notes:
 - If `OPPORTUNITY_FEED_URLS` is unset or a feed is offline/times out, admin opportunities and all other endpoints continue to work normally.
 - To disable all external fetching (for example in an air-gapped environment), set `LIVE_FEEDS_ENABLED=false` and restart the backend.
 
+### Approval control and password hashing update
+
+Re-apply `database/postgres/schema.sql` (safe to run repeatedly) **before** deploying the matching API code. The approval block:
+
+- Creates `approval_settings` with one row per content module (18 modules) and seeds the defaults: **Journal Articles OFF** (manual approval) and all other modules **ON** (auto-approve). The table stores `updated_by` and `updated_at`; existing rows and custom switches are never overwritten by re-running the schema.
+- Adds `users.approval_status` (default `approved`) for new member registrations, and adds `approval_status` (default `approved`) to `ticker_headlines`, `science_items`, `opportunities`, `journal_entries`, `live_sessions`, `contests` and `notifications`. Existing rows therefore stay visible; only new rows follow the module switch.
+- Widens the status constraints on `issues`, `programs`, `student_projects`, `press_releases`, `history_timeline`, `forum_members` and `academy_profiles` to allow `pending` and `rejected`. `articles` keeps `pending_approval`/`rejected`, and `community_posts`/`videos` keep `moderation_status`.
+- Seeds no content and deletes nothing; no existing published item is hidden or re-reviewed.
+
+Password hashing: new and changed passwords are now stored as `pbkdf2_sha256$100000$<salt>$<hash>` using Web Crypto PBKDF2-HMAC-SHA256 (100,000 iterations, 16-byte random salt, 256-bit key). Cloudflare Workers Web Crypto caps PBKDF2 at 100,000 iterations, and native PBKDF2 avoids the CPU-limit failures (`Worker exceeded resource limits`) seen with pure-JS bcrypt on the Workers Free plan. Existing bcrypt (`$2a$`/`$2b$`/`$2y$`) hashes remain valid: they are verified once on the next successful sign-in and transparently replaced with a PBKDF2 hash. No user action or password reset is required. Requires `nodejs_compat` on Workers (already enabled).
+
 ## Data safety
 
 The schema uses additive table and index creation where possible. Keep a PostgreSQL backup before applying schema changes. Do not delete the Docker volume or run `docker compose down -v` as part of routine setup.

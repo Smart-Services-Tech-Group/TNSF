@@ -66,8 +66,8 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
     setError('');
     setBusy(true);
     try {
-      await action();
-      setNotice(successMessage);
+      const result = await action();
+      setNotice(result?.message || successMessage);
       await load();
       await onChanged();
     } catch (err) {
@@ -80,16 +80,18 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
   function submitTimeline(event) {
     event.preventDefault();
     run(async () => {
-      await api('/admin/timeline', { method: 'POST', body: JSON.stringify(timelineForm) });
+      const data = await api('/admin/timeline', { method: 'POST', body: JSON.stringify(timelineForm) });
       setTimelineForm(emptyTimeline);
+      return data;
     }, 'Timeline entry added.');
   }
 
   function submitMember(event) {
     event.preventDefault();
     run(async () => {
-      await api('/admin/members', { method: 'POST', body: JSON.stringify(memberForm) });
+      const data = await api('/admin/members', { method: 'POST', body: JSON.stringify(memberForm) });
       setMemberForm(emptyMember);
+      return data;
     }, 'Member profile added.');
   }
 
@@ -100,14 +102,16 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
         ? await api(`/admin/academy-profiles/${academyId}`, { method: 'PATCH', body: JSON.stringify(academyForm) })
         : await api('/admin/academy-profiles', { method: 'POST', body: JSON.stringify(academyForm) });
       if (data.item) applyAcademy(data.item);
+      return data;
     }, 'Academy details saved.');
   }
 
   function submitTicker(event) {
     event.preventDefault();
     run(async () => {
-      await api('/admin/ticker-headlines', { method: 'POST', body: JSON.stringify(tickerForm) });
+      const data = await api('/admin/ticker-headlines', { method: 'POST', body: JSON.stringify(tickerForm) });
       setTickerForm(emptyTicker);
+      return data;
     }, 'Ticker headline added.');
   }
 
@@ -156,6 +160,8 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             <select value={academyForm.status} onChange={(e) => setAcademyForm({ ...academyForm, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>
@@ -183,6 +189,8 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             <select value={timelineForm.status} onChange={(e) => setTimelineForm({ ...timelineForm, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>
@@ -226,6 +234,8 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
             <select value={memberForm.status} onChange={(e) => setMemberForm({ ...memberForm, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>
@@ -269,7 +279,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
           <div className="wide row-actions"><button type="submit" className="btn primary" disabled={busy}><Plus size={14} /> Add Headline</button></div>
         </form>
         <table>
-          <thead><tr><th>Headline</th><th>Category</th><th>Order</th><th>Active</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Headline</th><th>Category</th><th>Order</th><th>Active</th><th>Approval</th><th>Actions</th></tr></thead>
           <tbody>
             {pagedTicker.pageItems.map((item) => (
               <tr key={item._id}>
@@ -277,6 +287,11 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
                 <td>{item.category}</td>
                 <td>{item.sortOrder}</td>
                 <td><span className="badge">{item.active ? 'active' : 'inactive'}</span></td>
+                <td>
+                  <span className={item.approvalStatus === 'pending' ? 'badge badge-pending' : 'badge'}>
+                    {item.approvalStatus || 'approved'}
+                  </span>
+                </td>
                 <td className="row-actions">
                   <button type="button" className="btn secondary" disabled={busy} onClick={() => patch('ticker-headlines', item, { active: !item.active }, 'Headline updated.')}>
                     {item.active ? 'Deactivate' : 'Activate'}
@@ -285,7 +300,7 @@ export default function HomepagePanel({ api, onChanged, canDelete }) {
                 </td>
               </tr>
             ))}
-            {!ticker.length && <tr><td colSpan={5}>No custom ticker headlines yet. Automatic headlines from press releases and the science feed still appear.</td></tr>}
+            {!ticker.length && <tr><td colSpan={6}>No custom ticker headlines yet. Automatic headlines from press releases and the science feed still appear.</td></tr>}
           </tbody>
         </table>
         <Pagination {...pagedTicker} label="Ticker headlines pagination" />

@@ -542,3 +542,101 @@ CREATE UNIQUE INDEX IF NOT EXISTS journal_entries_openalex_id_key ON journal_ent
 
 -- No placeholder/sample rows are inserted by the schema. Existing sample rows are
 -- removed with `npm run cleanup:demo` (repeatable cleanup script).
+
+-- ============================================================
+-- Approval workflow: per-module auto-approve vs manual approval
+-- ============================================================
+-- Each module has an independent toggle. ON = new items publish immediately (current
+-- behavior). OFF = new items are stored as pending and stay hidden from public APIs
+-- until an admin/editor approves them individually or with Approve All Pending.
+-- Toggle changes are limited to Admin and Super Admin in the API.
+CREATE TABLE IF NOT EXISTS approval_settings (
+  module VARCHAR(64) PRIMARY KEY,
+  auto_approve BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Member accounts: when the users module is set to manual approval, new self-registrations
+-- wait as 'pending' (cannot sign in) until approved. Existing accounts default to 'approved'.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_approval_status_check;
+ALTER TABLE users ADD CONSTRAINT users_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+
+-- Draft/published/archived content tables gain explicit pending and rejected states.
+ALTER TABLE issues DROP CONSTRAINT IF EXISTS issues_status_check;
+ALTER TABLE issues ADD CONSTRAINT issues_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE programs DROP CONSTRAINT IF EXISTS programs_status_check;
+ALTER TABLE programs ADD CONSTRAINT programs_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE student_projects DROP CONSTRAINT IF EXISTS student_projects_status_check;
+ALTER TABLE student_projects ADD CONSTRAINT student_projects_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE press_releases DROP CONSTRAINT IF EXISTS press_releases_status_check;
+ALTER TABLE press_releases ADD CONSTRAINT press_releases_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE history_timeline DROP CONSTRAINT IF EXISTS history_timeline_status_check;
+ALTER TABLE history_timeline ADD CONSTRAINT history_timeline_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE forum_members DROP CONSTRAINT IF EXISTS forum_members_status_check;
+ALTER TABLE forum_members ADD CONSTRAINT forum_members_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+ALTER TABLE academy_profiles DROP CONSTRAINT IF EXISTS academy_profiles_status_check;
+ALTER TABLE academy_profiles ADD CONSTRAINT academy_profiles_status_check
+  CHECK (status IN ('pending','draft','published','rejected','archived'));
+
+-- Tables without a review status get an additive approval_status column. Existing rows and
+-- live-feed upserts default to 'approved'; manual entries can be held as 'pending'.
+ALTER TABLE ticker_headlines ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE ticker_headlines DROP CONSTRAINT IF EXISTS ticker_headlines_approval_status_check;
+ALTER TABLE ticker_headlines ADD CONSTRAINT ticker_headlines_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE science_items ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE science_items DROP CONSTRAINT IF EXISTS science_items_approval_status_check;
+ALTER TABLE science_items ADD CONSTRAINT science_items_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE opportunities DROP CONSTRAINT IF EXISTS opportunities_approval_status_check;
+ALTER TABLE opportunities ADD CONSTRAINT opportunities_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE journal_entries DROP CONSTRAINT IF EXISTS journal_entries_approval_status_check;
+ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE live_sessions DROP CONSTRAINT IF EXISTS live_sessions_approval_status_check;
+ALTER TABLE live_sessions ADD CONSTRAINT live_sessions_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE contests ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE contests DROP CONSTRAINT IF EXISTS contests_approval_status_check;
+ALTER TABLE contests ADD CONSTRAINT contests_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS approval_status VARCHAR(16) NOT NULL DEFAULT 'approved';
+ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_approval_status_check;
+ALTER TABLE notifications ADD CONSTRAINT notifications_approval_status_check
+  CHECK (approval_status IN ('pending','approved','rejected'));
+
+-- Defaults preserve existing behavior: member journal articles already wait for approval
+-- (OFF); every other module publishes immediately (ON). Existing rows are never overwritten.
+INSERT INTO approval_settings (module, auto_approve) VALUES
+  ('articles', FALSE),
+  ('community_posts', TRUE),
+  ('videos', TRUE),
+  ('issues', TRUE),
+  ('programs', TRUE),
+  ('projects', TRUE),
+  ('press_releases', TRUE),
+  ('timeline', TRUE),
+  ('members', TRUE),
+  ('academy_profiles', TRUE),
+  ('ticker_headlines', TRUE),
+  ('science_items', TRUE),
+  ('opportunities', TRUE),
+  ('journal_entries', TRUE),
+  ('live_sessions', TRUE),
+  ('contests', TRUE),
+  ('notifications', TRUE),
+  ('users', TRUE)
+ON CONFLICT (module) DO NOTHING;

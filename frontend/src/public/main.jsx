@@ -536,15 +536,27 @@ function App() {
         });
         const data = await safeJson(res);
         if (!res.ok) throw new Error(data.error || 'Registration failed');
-        localStorage.setItem('tnsf_member_token', data.token);
-        setToken(data.token);
-        setCurrentUser(data.user);
-        setAuthStatus({
-          error: '',
-          info: 'Account created.',
-          previewToken: data.verificationTokenPreview || '',
-        });
-        setAuthOpen(false);
+        if (data.approvalRequired || !data.token) {
+          localStorage.removeItem('tnsf_member_token');
+          setToken('');
+          setCurrentUser(null);
+          setAuthMode('login');
+          setAuthStatus({
+            error: '',
+            info: data.message || 'Account created. An administrator must approve it before you can sign in.',
+            previewToken: data.verificationTokenPreview || '',
+          });
+        } else {
+          localStorage.setItem('tnsf_member_token', data.token);
+          setToken(data.token);
+          setCurrentUser(data.user);
+          setAuthStatus({
+            error: '',
+            info: data.message || 'Account created.',
+            previewToken: data.verificationTokenPreview || '',
+          });
+          setAuthOpen(false);
+        }
       } else if (authMode === 'forgot') {
         const res = await fetch(`${API}/auth/forgot-password`, {
           method: 'POST',

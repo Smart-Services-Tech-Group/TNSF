@@ -40,8 +40,8 @@ export default function PressPanel({ api, onChanged, canDelete }) {
     setError('');
     setBusy(true);
     try {
-      await action();
-      setNotice(successMessage);
+      const result = await action();
+      setNotice(result?.message || successMessage);
       await load();
       await onChanged();
     } catch (err) {
@@ -63,13 +63,14 @@ export default function PressPanel({ api, onChanged, canDelete }) {
       Object.entries(form).forEach(([key, value]) => fd.append(key, value ?? ''));
       if (cover) fd.append('coverImage', cover);
       if (attachment) fd.append('attachment', attachment);
-      await api('/admin/press-releases', { method: 'POST', body: fd });
+      const data = await api('/admin/press-releases', { method: 'POST', body: fd });
       setForm(emptyPress);
       setSlugTouched(false);
       setCover(null);
       setAttachment(null);
       formEl.reset();
-    }, 'Press release published.');
+      return data;
+    }, 'Press release saved.');
   }
 
   function toggleStatus(item) {
@@ -102,6 +103,8 @@ export default function PressPanel({ api, onChanged, canDelete }) {
             <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>

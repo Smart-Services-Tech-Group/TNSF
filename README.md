@@ -23,13 +23,37 @@ Student submission sends the title plus the full abstract and manuscript to Quet
 4. Community posts, comments and video titles/descriptions use the same word and overlap checks. Video files and links auto-publish when their text passes. The checker does not analyze footage, spoken audio or external pages. Unreadable sources or a database failure prevent publication until a retry succeeds.
 5. To update an existing installation, keep your existing backend/.env, PostgreSQL data volume and upload storage. Extract this release into a new folder, copy your existing environment settings, install the dependencies and restart both services. Existing posts that already await approval are not bulk-published.
 
+## Per-module approval control (all modules)
+
+The Admin Dashboard has an **Approval Control** tab with an independent ON/OFF auto-approval switch for all 18 content modules:
+
+- **Journal Articles** — default **OFF** (manual approval; originality and bad-word checks still run before a submission is queued)
+- **Community Posts, Short Videos, Journal Issues, Programs, Student Projects, Press Releases, Homepage Timeline, Forum Members, Academy Profiles, Ticker Headlines, Science News (manual), Jobs & Exams (manual), Journal Directory (manual), Live Sessions, Contests, Notifications, Member Accounts** — default **ON**
+
+Three approval methods work for every module:
+
+1. **Manual review** — approve or reject an item individually, with an optional note.
+2. **Approve All Pending** — approve every pending item in one module or across all modules, after a confirmation.
+3. **Auto-approve switch** — ON publishes new items immediately; OFF holds new items as pending until someone approves them.
+
+Role rules: **Admin** and **Super Admin** can change switches. **Editors** see the switches locked, but can still approve/reject individual items and use Approve All Pending. Every switch change and approval decision is written to the audit log.
+
+Behavior notes:
+
+- The switch applies to new submissions, including content created from the Admin Dashboard. A requested draft, archived or rejected status is kept as-is; explicit pending stays pending.
+- When Member Accounts is **OFF**, new registrations are saved as pending without a token; member sign-in is blocked ("awaiting administrator approval") until an admin or editor approves the account. Rejected accounts cannot sign in. Accounts created by a Super Admin in **Users & Roles** are created pre-approved, and the first Super Admin is never gated.
+- Pending and rejected items are hidden from public APIs, and member interactions (comments, likes, votes, session registration) are limited to approved items.
+- Automated live feed syncs (science news, OpenAlex journals, external press feeds and Jobs & Exams RSS items) are not gated and stay approved.
+- Existing published content is not re-reviewed when the schema is applied; only new items follow the switch. Pending items appear in **Approval Control** until approved or rejected; rejected items stay hidden and can be reopened from that module's own admin tab by changing the item's status.
+
 ## Admin-managed public content
 
-Administrators, super admins and editors can manage the following from the Admin Dashboard. Public pages only show records with status `published`.
+Administrators, super admins and editors can manage the following from the Admin Dashboard. Public pages only show published and approved records.
 
 - **Programs & Projects** tab: create science programs (title, category, summary, description, location, start/end dates, registration URL, cover image and PDF/DOC/DOCX/TXT brochure upload up to 15 MB) and student projects (students, school, district, class/grade, category, mentor, year, summary, description, cover image and project file up to 15 MB). Public: **Programs** and **Projects** pages, plus highlights on the homepage.
 - **Press Releases** tab: create press releases with a unique lowercase slug, publication date/time, category, location, summary, body, cover image and PDF attachment. Public: **Press Releases** page with full-release detail view; live TNSF announcements and news coverage from external feeds are merged into the same list, labelled with their source, and link to the original article. Published admin releases also feed the scrolling ticker.
 - **Homepage & Academy** tab: manage the homepage **history timeline** entries, **members** directory, **Dr. Anu Keerthana Academy** government-exam profile (also shown on **Jobs & Exams**), and custom **scrolling ticker headlines**. Ticker headlines are combined with published press releases, science feed items and notifications. The public history timeline ships with six verified milestones from public TNSF records; `database/postgres/seed-verified-timeline.sql` is idempotent and re-applies them if the table is empty.
+- **Approval Control** tab: per-module auto-approval switches (Admin/Super Admin only), pending counts and per-module pending lists, individual approve/reject, per-module **Approve N Pending** and a global **Approve All Pending** action. Pending counts also appear in the sidebar badge and Overview.
 - **Journal Approvals** tab: review pending member journal submissions, view the manuscript, then approve and publish or reject with a note. Overview shows pending counts.
 - Public **Home** includes the history timeline, members, activity highlights, and **Latest Scientific Happenings Around the World** with global science source links. Uploaded files are stored under `backend/uploads` and served from `/uploads`.
 
@@ -86,14 +110,14 @@ Existing `.env` files with legacy `SCIENCE_NEWS_API_URL` / `SCIENCE_NEWS_API_KEY
 Local archive screening runs without a key. Editors can select Include a Quetext plagiarism report to send the manuscript for external checking. Run screening again to resume a pending report.
 
 ## Architecture
-Single React/Vite frontend (5173), public at / and admin at /admin -> Express API (8000) -> PostgreSQL 16. Admin screening -> local comparison -> optional Quetext scan -> report. Existing roles, journal articles, posts, videos, contests, opportunities, live sessions retained. Public and admin modules live in frontend/src/public and frontend/src/admin with separate styles loaded only for their respective routes. Both share a single package, Vite server and production build. Configure SPA fallback to index.html for /admin and /article/* on your hosting service. Netlify and Vercel fallback files are included.
+Single React/Vite frontend (5173), public at / and admin at /admin -> Express API (8000) -> PostgreSQL 16. Admin screening -> local comparison -> optional Quetext scan -> report. Existing roles, journal articles, posts, videos, contests, opportunities, live sessions retained. Public and admin modules live in frontend/src/public and frontend/src/admin with separate styles loaded only for their respective routes. Both share a single package, Vite server and production build. Configure SPA fallback to index.html for /admin and /article/* on your hosting service. Netlify and Vercel fallback files are included. Passwords are stored with Web Crypto PBKDF2-HMAC-SHA256 (100,000 iterations, per-user random salt); existing bcrypt hashes still verify and are transparently upgraded to PBKDF2 on the next successful sign-in.
 
 ## Docker alternative
 After setting backend/.env, `$env:POSTGRES_PASSWORD`, and the escaped Docker `$env:DATABASE_URL`, run `docker compose -f database/postgres/docker-compose.yml up -d` to start PostgreSQL, then `docker compose up -d --build` to start the API; `docker compose exec api node src/scripts/seedAdmin.js` seeds admin. Run the frontend dev server locally after npm setup. Docker uses persistent volumes. Do not expose PostgreSQL publicly.
 
 ## Member uploads and access
 
-Visitors can read published content. Sign in to share a YouTube short video link, post, comment, report, react, vote or register for a session. Short videos accept YouTube links only (`youtube.com/watch?v=`, `youtu.be/`, `youtube.com/shorts/`, `youtube.com/live/` or `/embed/` links are normalised to a canonical watch URL); non-YouTube URLs and video file uploads are rejected with a clear error. The API checks the active account before processing submissions and takes contributor details from that account. Member journal articles wait for admin approval before publishing; posts, comments and video submissions publish immediately after the server checks them. Previously queued items keep their review status. Staff can still act on reports. Successful logout revokes the current session on the server.
+Visitors can read published content. Sign in to share a YouTube short video link, post, comment, report, react, vote or register for a session. Short videos accept YouTube links only (`youtube.com/watch?v=`, `youtu.be/`, `youtube.com/shorts/`, `youtube.com/live/` or `/embed/` links are normalised to a canonical watch URL); non-YouTube URLs and video file uploads are rejected with a clear error. The API checks the active account before processing submissions and takes contributor details from that account. Member journal articles always wait for approval (the Journal Articles switch defaults OFF). Posts, comments and video submissions publish immediately after the server checks them while their module switch is ON, and wait as pending while it is OFF. When Member Accounts is OFF, new registrations must be approved before the member can sign in. Previously queued items keep their review status. Staff can still act on reports. Successful logout revokes the current session on the server.
 
 ## Local verification and deployment
 

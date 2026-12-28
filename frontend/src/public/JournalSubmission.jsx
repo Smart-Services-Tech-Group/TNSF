@@ -5,13 +5,13 @@ export default function JournalSubmission({ request, apiBase, onPublished }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
-  const [submitted, setSubmitted] = useState('');
+  const [submitted, setSubmitted] = useState(null);
 
   function change(event) {
     setForm({ ...form, [event.target.name]: event.target.value });
     setError('');
     setSourceUrl('');
-    setSubmitted('');
+    setSubmitted(null);
   }
 
   async function importText(event) {
@@ -20,7 +20,7 @@ export default function JournalSubmission({ request, apiBase, onPublished }) {
     event.target.value = '';
     setError('');
     setSourceUrl('');
-    setSubmitted('');
+    setSubmitted(null);
     if (!file.name.toLowerCase().endsWith('.txt') || file.size > 400000) {
       setError('Choose a UTF-8 .txt file up to 400 KB.');
       return;
@@ -39,14 +39,14 @@ export default function JournalSubmission({ request, apiBase, onPublished }) {
     setBusy(true);
     setError('');
     setSourceUrl('');
-    setSubmitted('');
+    setSubmitted(null);
     try {
       const res = await request(apiBase + '/articles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
       if (res.status === 401) return;
       const data = await res.json();
       if (data.sourceUrl) setSourceUrl(data.sourceUrl);
       if (!res.ok) throw new Error(data.error || 'Could not submit. Please try again.');
-      setSubmitted(data.message || 'Journal article submitted for admin approval.');
+      setSubmitted({ text: data.message || 'Journal article submitted for admin approval.', pending: data.status !== 'published' });
       setForm({ title: '', abstract: '', fullText: '' });
       await onPublished();
     } catch (err) { setError(err.message); }
@@ -64,6 +64,10 @@ export default function JournalSubmission({ request, apiBase, onPublished }) {
       <div><button className="btn primary" type="submit">{busy ? 'Processing…' : 'Check and submit for approval'}</button></div>
     </fieldset>
     {error && <p role="alert" className="alert-msg">{error} {sourceUrl && <a href={sourceUrl} target="_blank" rel="noreferrer">View matching source</a>}</p>}
-    {submitted && <p role="status" className="ok-msg">{submitted} You can check the Journals page after an administrator approves it.</p>}
+    {submitted && (
+      <p role="status" className="ok-msg">
+        {submitted.text}{submitted.pending ? ' You can check the Journals page after an administrator approves it.' : ''}
+      </p>
+    )}
   </form>;
 }

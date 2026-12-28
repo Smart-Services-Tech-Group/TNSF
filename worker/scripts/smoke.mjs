@@ -82,6 +82,8 @@ check('unknown origin GET rejected', badOrigin.status === 403, `${badOrigin.stat
 
 const unauth = await req('GET', '/api/auth/me');
 check('me without token 401', unauth.status === 401 && unauth.json?.error === 'Authentication required', `${unauth.status}`);
+const unauthApproval = await req('GET', '/api/admin/approval-settings');
+check('approval settings without token 401', unauthApproval.status === 401, `${unauthApproval.status}`);
 const badToken = await req('GET', '/api/auth/me', { token: 'not-a-token' });
 check('me with bad token 401', badToken.status === 401, `${badToken.status}`);
 
@@ -92,12 +94,19 @@ if (adminEmail && adminPassword) {
     const token = login.json.token;
     const me = await req('GET', '/api/auth/me', { token });
     check('admin me', me.status === 200 && me.json?.user?.email === adminEmail.toLowerCase(), `${me.status} ${me.text.slice(0, 160)}`);
-    for (const path of ['/api/admin/overview', '/api/admin/users', '/api/admin/articles', '/api/admin/audit-logs', '/api/admin/programs', '/api/admin/community/posts', '/api/admin/videos', '/api/admin/members', '/api/admin/timeline', '/api/admin/academy-profiles', '/api/admin/ticker-headlines', '/api/admin/projects', '/api/admin/press-releases']) {
+    for (const path of ['/api/admin/overview', '/api/admin/users', '/api/admin/articles', '/api/admin/audit-logs', '/api/admin/programs', '/api/admin/community/posts', '/api/admin/videos', '/api/admin/members', '/api/admin/timeline', '/api/admin/academy-profiles', '/api/admin/ticker-headlines', '/api/admin/projects', '/api/admin/press-releases', '/api/admin/approval-settings', '/api/admin/approvals/pending']) {
       const r = await req('GET', path, { token });
       check(`GET ${path}`, r.status === 200 && r.json && !r.json.error, `${r.status} ${r.text.slice(0, 160)}`);
     }
     const counts = await req('GET', '/api/admin/overview', { token });
     check('overview counts present', counts.json?.counts && typeof counts.json.counts.users === 'number', counts.text.slice(0, 160));
+    check('overview pending counts present', Boolean(counts.json?.pending) && typeof counts.json.pending.users === 'number', counts.text.slice(0, 160));
+    const approvalSettings = await req('GET', '/api/admin/approval-settings', { token });
+    const settingItems = approvalSettings.json?.items || [];
+    check('approval settings has 18 modules + role flag', approvalSettings.status === 200 && settingItems.length === 18 && approvalSettings.json?.canToggle === true, `${approvalSettings.status} ${approvalSettings.text.slice(0, 200)}`);
+    check('approval defaults: articles OFF, others ON', settingItems.find((item) => item.module === 'articles')?.autoApprove === false && settingItems.filter((item) => item.module !== 'articles').every((item) => item.autoApprove === true), approvalSettings.text.slice(0, 240));
+    const pendingQueue = await req('GET', '/api/admin/approvals/pending', { token });
+    check('pending queue has 18 module groups', pendingQueue.status === 200 && Array.isArray(pendingQueue.json?.modules) && pendingQueue.json.modules.length === 18, `${pendingQueue.status} ${pendingQueue.text.slice(0, 160)}`);
     const logout = await req('POST', '/api/auth/logout', { token, body: {} });
     check('logout', logout.status === 200 && logout.json?.loggedOut === true, `${logout.status} ${logout.text.slice(0, 160)}`);
     const afterLogout = await req('GET', '/api/auth/me', { token });

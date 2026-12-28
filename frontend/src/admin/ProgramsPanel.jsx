@@ -50,8 +50,8 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
     setError('');
     setBusy(true);
     try {
-      await action();
-      setNotice(successMessage);
+      const result = await action();
+      setNotice(result?.message || successMessage);
       await load();
       await onChanged();
     } catch (err) {
@@ -69,11 +69,12 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
       Object.entries(programForm).forEach(([key, value]) => fd.append(key, value ?? ''));
       if (programCover) fd.append('coverImage', programCover);
       if (programAttachment) fd.append('attachment', programAttachment);
-      await api('/admin/programs', { method: 'POST', body: fd });
+      const data = await api('/admin/programs', { method: 'POST', body: fd });
       setProgramForm(emptyProgram);
       setProgramCover(null);
       setProgramAttachment(null);
       formEl.reset();
+      return data;
     }, 'Program created.');
   }
 
@@ -85,11 +86,12 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
       Object.entries(projectForm).forEach(([key, value]) => fd.append(key, value ?? ''));
       if (projectCover) fd.append('coverImage', projectCover);
       if (projectAttachment) fd.append('attachment', projectAttachment);
-      await api('/admin/projects', { method: 'POST', body: fd });
+      const data = await api('/admin/projects', { method: 'POST', body: fd });
       setProjectForm(emptyProject);
       setProjectCover(null);
       setProjectAttachment(null);
       formEl.reset();
+      return data;
     }, 'Student project added.');
   }
 
@@ -119,6 +121,8 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
             <select value={programForm.status} onChange={(e) => setProgramForm({ ...programForm, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>
@@ -178,6 +182,8 @@ export default function ProgramsPanel({ api, onChanged, canDelete }) {
             <select value={projectForm.status} onChange={(e) => setProjectForm({ ...projectForm, status: e.target.value })}>
               <option value="published">Published</option>
               <option value="draft">Draft</option>
+              <option value="pending">Pending approval</option>
+              <option value="rejected">Rejected</option>
               <option value="archived">Archived</option>
             </select>
           </label>

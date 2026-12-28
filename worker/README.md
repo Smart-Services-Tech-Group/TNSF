@@ -15,7 +15,20 @@ as-is from `backend/src/server.js` (copied to `src/app.js`); only the runtime pl
   Jobs & Exams and Press/announcements feeds use the same in-memory TTL-cached services as the Express backend
   (public job RSS feeds and the tnsf.co.in announcements feed plus Bing News by default; override with
   `OPPORTUNITY_FEED_URLS` and `PRESS_FEED_URLS`).
-- **Rate limits**: in-memory, per-isolate approximation of the original express-rate-limit rules.
+- **Passwords**: Web Crypto PBKDF2-HMAC-SHA256 (`src/lib/password.js`, mirrored from `backend/src/password.js`).
+  Format: `pbkdf2_sha256$100000$<salt>$<hash>`. Cloudflare's workerd rejects PBKDF2 iteration counts above
+  **100000** (`NotSupportedError`), so keep `PBKDF2_ITERATIONS = 100000`. Legacy bcrypt hashes (`$2a$`/`$2b$`/`$2y$`)
+  still verify with `bcryptjs` and are rehashed to PBKDF2 on the next successful login. bcrypt cost-12 logins on
+  Workers Free could exceed CPU limits (~529 ms, intermittent 503 `exceededCpu`); PBKDF2 avoids that.
+- **Approval control**: per-module auto-approval switches, pending queues, manual approve/reject and
+  Approve All Pending for all 18 modules (`src/lib/approval.js` mirrored from `backend/src/approval.js`; routes in
+  `src/app.js`). Only Admin and Super Admin can change switches; editors can still approve/reject/Approve All.
+  Live feed syncs and the first Super Admin are never gated. Public reads filter approved/published rows only.
+  Schema block in `database/postgres/schema.sql` must be applied to Neon before deploying.
+- **Rate limits**: in-memory, per-isolate approximation of the original express-rate-limit rules
+  (login limiter: 20 attempts per 15 minutes; a deploy/isolate restart clears it).
+- **API domain**: deployed at `https://tnsf-api.sstgtech.workers.dev` (Workers subdomain `sstgtech`), with the
+  Pages frontend built using `VITE_API_BASE=https://tnsf-api.sstgtech.workers.dev/api` and `CORS_ORIGINS=https://tnsf.pages.dev`.
 
 ## Bindings / vars / secrets
 
@@ -40,7 +53,7 @@ Local smoke tests (read-only against any deployment; write tests only against a 
 
 ```powershell
 $env:TNSF_ADMIN_EMAIL='...'; $env:TNSF_ADMIN_PASSWORD='...'
-node scripts/smoke.mjs https://tnsf-api.smartservicestechgroupsstg.workers.dev
+node scripts/smoke.mjs https://tnsf-api.sstgtech.workers.dev
 node scripts/smoke-write.mjs http://127.0.0.1:8789   # uses .wrangler-test.jsonc with local R2 simulation
 ```
 

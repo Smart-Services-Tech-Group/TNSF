@@ -6,7 +6,7 @@ import { pool, query, checkDatabaseConnection, closeDatabase } from './db.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from './password.js';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import { z } from 'zod';
@@ -23,6 +23,10 @@ import { createOpportunityFeedService, filterOpportunityItems, parseOpportunityF
 import { createPressFeedService, filterPressItems, parsePressFeedUrls } from './livePress.js';
 import { parseYouTubeUrl } from './videoUrl.js';
 import { syncOpenAlexJournals } from './openAlexJournals.js';
+import {
+  APPROVAL_MODULES, approvalModule, defaultAutoApprove, resolveCreateReviewState,
+  pendingCountSelect, pendingListSql, approveAllSql, approveOneSql, rejectOneSql,
+} from './approval.js';
 
 const scienceSources = scienceSourcesFromConfig(config);
 const opportunityFeedService = createOpportunityFeedService({
@@ -154,6 +158,37 @@ const optionalInteger = (min, max) => z.preprocess(value => {
 
 function memberName(req) {
   return filterText(req.user.name).text || 'Member';
+}
+
+// --- APPROVAL WORKFLOW HELPERS ---
+async function isAutoApprove(moduleKey) {
+  try {
+    const result = await query('SELECT auto_approve FROM approval_settings WHERE module = $1', [moduleKey]);
+    if (result.rowCount) return Boolean(result.rows[0].auto_approve);
+  } catch (error) {
+    if (error?.code !== '42P01') throw error;
+  }
+  return defaultAutoApprove(moduleKey);
+}
+
+async function ensureApprovalSettings() {
+  const values = [];
+  const params = [];
+  for (const definition of APPROVAL_MODULES) {
+    values.push(`($${params.length + 1}, $${params.length + 2})`);
+    params.push(definition.key, definition.defaultAutoApprove);
+  }
+  await query(
+    `INSERT INTO approval_settings (module, auto_approve)
+     VALUES ${values.join(', ')}
+     ON CONFLICT (module) DO NOTHING`,
+    params,
+  );
+}
+
+async function pendingCounts() {
+  const result = await query(`SELECT ${pendingCountSelect()}`);
+  return result.rows[0] || {};
 }
 
 const app = express();
@@ -288,6 +323,7 @@ const userSelect = `
   id AS "_id", name, email, role, active,
   email_verified AS "emailVerified",
   profile_verified AS "profileVerified",
+  approval_status AS "approvalStatus",
   institution, district, bio, qualifications,
   last_login_at AS "lastLoginAt",
   created_at AS "createdAt",
@@ -302,26 +338,33 @@ app.post('/api/auth/register', moderateFields(['bio']), async (req, res, next) =
     const safeRole = PUBLIC_REGISTRATION_ROLES.includes(parsed.data.role) ? parsed.data.role : 'student';
     const rawVerifyToken = crypto.randomBytes(24).toString('hex');
     const verifyHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
-    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const passwordHash = await hashPassword(parsed.data.password);
+    const usersAutoApprove = await isAutoApprove('users');
+    const approvalStatus = usersAutoApprove ? 'approved' : 'pending';
     const result = await query(
       `INSERT INTO users
         (name, email, password_hash, role, active, email_verified,
          email_verification_token_hash, profile_verified, institution, district,
-         qualifications, bio)
-       VALUES ($1,$2,$3,$4,TRUE,FALSE,$5,FALSE,$6,$7,$8,$9)
+         qualifications, bio, approval_status)
+       VALUES ($1,$2,$3,$4,TRUE,FALSE,$5,FALSE,$6,$7,$8,$9,$10)
        RETURNING ${userSelect}`,
       [parsed.data.name, email, passwordHash, safeRole, verifyHash, parsed.data.institution,
-       parsed.data.district, parsed.data.qualifications, parsed.data.bio],
+       parsed.data.district, parsed.data.qualifications, parsed.data.bio, approvalStatus],
     );
     const user = result.rows[0];
-    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, `Registered ${email} as ${safeRole}`);
+    await recordAudit(req, 'USER_REGISTERED', 'User', user._id, `Registered ${email} as ${safeRole}${approvalStatus === 'pending' ? ' (awaiting approval)' : ''}`);
     res.status(201).json({
-      token: signToken(user),
+      token: approvalStatus === 'approved' ? signToken(user) : undefined,
       user: {
         id: String(user._id), name: user.name, email: user.email, role: user.role,
         emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        approvalStatus: user.approvalStatus,
         institution: user.institution, district: user.district,
       },
+      approvalRequired: approvalStatus === 'pending',
+      message: approvalStatus === 'pending'
+        ? 'Account created. An administrator must approve it before you can sign in.'
+        : 'Account created.',
       verificationTokenPreview: config.nodeEnv !== 'production' ? rawVerifyToken : undefined,
     });
   } catch (e) {
@@ -353,11 +396,19 @@ app.post('/api/auth/login', async (req, res, next) => {
     const result = await query(`SELECT ${userSelect}, password_hash AS "passwordHash"
       FROM users WHERE email = $1 LIMIT 1`, [parsed.data.email.toLowerCase()]);
     const user = result.rows[0];
-    if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+    const verified = user ? await verifyPassword(parsed.data.password, user.passwordHash) : { ok: false, needsRehash: false };
+    if (!user || !verified.ok) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
+    if (user.approvalStatus === 'pending') return res.status(403).json({ error: 'Your account is awaiting administrator approval.' });
+    if (user.approvalStatus === 'rejected') return res.status(403).json({ error: 'Your registration was not approved. Contact an administrator.' });
     if (!user.active) return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
-    await query('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user._id]);
+    if (verified.needsRehash) {
+      const upgradedHash = await hashPassword(parsed.data.password);
+      await query('UPDATE users SET password_hash = $2, last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user._id, upgradedHash]);
+    } else {
+      await query('UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1', [user._id]);
+    }
     delete user.passwordHash;
     user.lastLoginAt = new Date();
     res.json({
@@ -365,6 +416,7 @@ app.post('/api/auth/login', async (req, res, next) => {
       user: {
         id: String(user._id), name: user.name, email: user.email, role: user.role,
         emailVerified: user.emailVerified, profileVerified: user.profileVerified,
+        approvalStatus: user.approvalStatus,
         institution: user.institution, district: user.district, bio: user.bio,
       },
     });
@@ -478,7 +530,7 @@ app.post('/api/auth/reset-password', async (req, res, next) => {
     const parsed = z.object({ token: z.string().min(8), newPassword: z.string().min(8).max(200) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Valid reset token and new password (8+ chars) required' });
     const hash = crypto.createHash('sha256').update(parsed.data.token.trim()).digest('hex');
-    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
+    const passwordHash = await hashPassword(parsed.data.newPassword);
     const result = await query(
       `UPDATE users SET password_hash = $1, reset_password_token_hash = NULL,
          reset_password_expires_at = NULL, updated_at = NOW()
@@ -562,23 +614,28 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
       sourceUrl: report.url,
     });
     if (report.status !== 'clear') return res.status(503).json({ error: 'Quetext check unavailable. Publication is on hold. Check the account key or word quota and retry.' });
+    const autoApprove = await isAutoApprove('articles');
+    const status = autoApprove ? 'published' : 'pending_approval';
     const slug = 'journal-' + crypto.randomUUID();
     const created = await query(`
       WITH inserted AS (
         INSERT INTO articles
           (title, slug, category, abstract, full_text, status, member_publication,
            published_at, created_by, submission_key)
-        VALUES ($1, $2, 'Science', $3, $4, 'pending_approval', TRUE, NULL, $5, $6)
+        VALUES ($1, $2, 'Science', $3, $4, $5, TRUE, $6, $7, $8)
         RETURNING id, slug
       )
       INSERT INTO article_authors (article_id, name, position)
-      SELECT id, $7, 0 FROM inserted
+      SELECT id, $9, 0 FROM inserted
       RETURNING article_id, (SELECT slug FROM inserted) AS slug`,
-      [data.title, slug, data.abstract, data.fullText, req.user._id, contentKey(data.fullText), memberName(req)]);
+      [data.title, slug, data.abstract, data.fullText, status, autoApprove ? new Date() : null,
+       req.user._id, contentKey(data.fullText), memberName(req)]);
     res.status(201).json({
       articleId: created.rows[0].article_id,
-      status: 'pending_approval',
-      message: 'Journal article submitted for admin approval. It will be published after an administrator approves it.',
+      status,
+      message: autoApprove
+        ? 'Journal article published. Originality and language checks passed and auto-approval is on.'
+        : 'Journal article submitted for admin approval. It will be published after an administrator approves it.',
     });
   } catch (error) { next(error); }
 });
@@ -632,7 +689,7 @@ app.get('/api/issues', async (req, res, next) => {
 app.get('/api/science-feed', async (req, res, next) => {
   try {
     const values = [];
-    const where = ['is_sample_data = FALSE'];
+    const where = ['is_sample_data = FALSE', "approval_status = 'approved'"];
     if (req.query.category && req.query.category !== 'All') { values.push(String(req.query.category).slice(0, 100)); where.push("category = $" + values.length); }
     if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(title ILIKE $" + values.length + " OR summary ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + ")"); }
     const clause = 'WHERE ' + where.join(' AND ');
@@ -642,10 +699,10 @@ app.get('/api/science-feed', async (req, res, next) => {
                     is_feed_item AS "isFeedItem", feed_source AS "feedSource",
                     created_at AS "createdAt", updated_at AS "updatedAt"
                FROM science_items ${clause} ORDER BY published_at DESC, id DESC LIMIT 50`, values),
-      query("SELECT category, COUNT(*)::int AS count FROM science_items WHERE is_sample_data = FALSE GROUP BY category"),
-      query(`SELECT (SELECT COUNT(*)::int FROM science_items WHERE is_sample_data = FALSE) AS feed,
+      query("SELECT category, COUNT(*)::int AS count FROM science_items WHERE is_sample_data = FALSE AND approval_status = 'approved' GROUP BY category"),
+      query(`SELECT (SELECT COUNT(*)::int FROM science_items WHERE is_sample_data = FALSE AND approval_status = 'approved') AS feed,
                     (SELECT COUNT(*)::int FROM articles WHERE status = 'published') AS articles,
-                    (SELECT COUNT(*)::int FROM journal_entries) AS journals`)
+                    (SELECT COUNT(*)::int FROM journal_entries WHERE approval_status = 'approved') AS journals`)
     ]);
     const categories = ['Space & Astronomy', 'AI & Technology', 'Physics', 'Chemistry', 'Biology', 'Environment', 'Experiments', 'Research'];
     const countsByCategory = Object.fromEntries(categories.map((cat) => [cat, 0]));
@@ -672,7 +729,7 @@ app.get('/api/opportunities', async (req, res, next) => {
              apply_url AS "applyUrl", summary, is_sample_data AS "isSampleData",
              created_at AS "createdAt", updated_at AS "updatedAt"
         FROM opportunities
-       WHERE is_sample_data = FALSE
+       WHERE is_sample_data = FALSE AND approval_status = 'approved'
        ORDER BY deadline ASC, id DESC LIMIT 200`);
     const adminItems = result.rows.map((row) => ({ ...row, isFeedItem: false, sourceType: 'admin' }));
 
@@ -718,7 +775,7 @@ app.get('/api/opportunities', async (req, res, next) => {
 app.get('/api/journals', async (req, res, next) => {
   try {
     const values = [];
-    const where = [];
+    const where = ["approval_status = 'approved'"];
     if (req.query.scope && req.query.scope !== 'All') { values.push(String(req.query.scope).slice(0, 100)); where.push("scope = $" + values.length); }
     if (req.query.q) { values.push('%' + String(req.query.q).slice(0, 80) + '%'); where.push("(name ILIKE $" + values.length + " OR publisher ILIKE $" + values.length + " OR discipline ILIKE $" + values.length + ")"); }
     const result = await query(`
@@ -726,7 +783,7 @@ app.get('/api/journals', async (req, res, next) => {
              access_type AS "accessType", url, description,
              openalex_id AS "openalexId", is_feed_item AS "isFeedItem",
              feed_source AS "feedSource", created_at AS "createdAt", updated_at AS "updatedAt"
-        FROM journal_entries ${where.length ? "WHERE " + where.join(" AND ") : ""}
+        FROM journal_entries WHERE ${where.join(" AND ")}
        ORDER BY name ASC LIMIT 300`, values);
     res.json({ items: result.rows, liveJournalsConfigured: config.liveFeedsEnabled && config.openAlexEnabled });
   } catch (e) { next(e); }
@@ -743,6 +800,7 @@ app.get('/api/live-sessions', async (_req, res, next) => {
              s.created_at AS "createdAt", s.updated_at AS "updatedAt",
              COUNT(r.id)::int AS "attendeeCount"
         FROM live_sessions s LEFT JOIN session_registrations r ON r.session_id = s.id
+       WHERE s.approval_status = 'approved'
        GROUP BY s.id ORDER BY s.scheduled_at ASC LIMIT 50`);
     res.json({ items: result.rows });
   } catch (e) { next(e); }
@@ -755,11 +813,11 @@ app.post('/api/live-sessions/:id/register', requireAuth, async (req, res, next) 
     const { _id: memberId, name, email, role } = req.user;
     const inserted = await query(`
       INSERT INTO session_registrations (session_id, member_id, name, email, role)
-      SELECT id, $2, $3, $4, $5 FROM live_sessions WHERE id = $1
+      SELECT id, $2, $3, $4, $5 FROM live_sessions WHERE id = $1 AND approval_status = 'approved'
       ON CONFLICT (session_id, member_id) DO NOTHING
       RETURNING session_id`, [req.params.id, memberId, name, email, role]);
     if (!inserted.rowCount) {
-      const exists = await query('SELECT 1 FROM live_sessions WHERE id = $1', [req.params.id]);
+      const exists = await query("SELECT 1 FROM live_sessions WHERE id = $1 AND approval_status = 'approved'", [req.params.id]);
       if (!exists.rowCount) return res.status(404).json({ error: 'Session not found' });
     }
     const count = await query('SELECT COUNT(*)::int AS count FROM session_registrations WHERE session_id = $1', [req.params.id]);
@@ -813,11 +871,13 @@ app.post('/api/videos', requireAuth, async (req, res, next) => {
     if (title.length > 200 || description.length > 2000 || category.length > 100) return res.status(400).json({ error: 'Video title, description or category is too long.' });
     const problem = await checkSubmission({ title, description, category }, ['title', 'description']);
     if (problem) return res.status(422).json({ error: problem });
+    const autoApprove = await isAutoApprove('videos');
+    const moderationStatus = autoApprove ? 'approved' : 'pending';
     const created = await query(`
       INSERT INTO videos
         (submission_key, title, description, category, creator_id, creator_name,
          creator_role, video_url, storage_mode, contest_id, moderation_status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'external_url',$9,'approved')
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'external_url',$9,$10)
       RETURNING id AS "_id", title, description, category, creator_id AS "creatorId",
                 creator_name AS "creatorName", creator_role AS "creatorRole",
                 video_url AS "videoUrl", storage_mode AS "storageMode",
@@ -825,8 +885,14 @@ app.post('/api/videos', requireAuth, async (req, res, next) => {
                 shares_count AS "sharesCount", contest_id AS "contestId",
                 votes_count AS "votesCount", created_at AS "createdAt"`,
       [contentKey(title + ' ' + description), title, description, category, req.user._id,
-       creatorName, creatorRole, videoUrl, contestId]);
-    res.status(201).json({ video: created.rows[0], message: 'Video published.' });
+       creatorName, creatorRole, videoUrl, contestId, moderationStatus]);
+    res.status(201).json({
+      video: created.rows[0],
+      approvalPending: moderationStatus === 'pending',
+      message: moderationStatus === 'pending'
+        ? 'Video submitted for admin approval. It will be visible publicly after an administrator approves it.'
+        : 'Video published.',
+    });
   } catch (e) {
     next(e);
   }
@@ -834,7 +900,7 @@ app.post('/api/videos', requireAuth, async (req, res, next) => {
 
 app.post('/api/videos/:id/like', requireAuth, async (req, res, next) => {
   try {
-    const result = await query('UPDATE videos SET likes_count = likes_count + 1, updated_at = NOW() WHERE id = $1 RETURNING likes_count AS "likesCount"', [req.params.id]);
+    const result = await query("UPDATE videos SET likes_count = likes_count + 1, updated_at = NOW() WHERE id = $1 AND moderation_status = 'approved' RETURNING likes_count AS \"likesCount\"", [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
     res.json(result.rows[0]);
   } catch (e) { next(e); }
@@ -842,7 +908,7 @@ app.post('/api/videos/:id/like', requireAuth, async (req, res, next) => {
 
 app.post('/api/videos/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const result = await query('UPDATE videos SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    const result = await query("UPDATE videos SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 AND moderation_status = 'approved' RETURNING shares_count AS \"sharesCount\"", [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
     res.json(result.rows[0]);
   } catch (e) { next(e); }
@@ -856,7 +922,7 @@ app.post('/api/videos/:id/comments', requireAuth, async (req, res, next) => {
     if (problem) return res.status(422).json({ error: problem });
     const result = await query(`
       INSERT INTO video_comments (video_id, author_name, author_role, body)
-      SELECT id, $2, $3, $4 FROM videos WHERE id = $1
+      SELECT id, $2, $3, $4 FROM videos WHERE id = $1 AND moderation_status = 'approved'
       RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
       [req.params.id, memberName(req), req.user.role, parsed.data.body]);
     if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
@@ -870,7 +936,7 @@ app.post('/api/videos/:id/report', requireAuth, async (req, res, next) => {
     if (!parsed.success) return res.status(400).json({ error: 'Report reason is required' });
     const result = await query(`
       INSERT INTO video_reports (video_id, reported_by_name, reason)
-      SELECT id, $2, $3 FROM videos WHERE id = $1 RETURNING id`,
+      SELECT id, $2, $3 FROM videos WHERE id = $1 AND moderation_status = 'approved' RETURNING id`,
       [req.params.id, memberName(req), parsed.data.reason]);
     if (!result.rowCount) return res.status(404).json({ error: 'Video not found' });
     res.status(201).json({ reported: true });
@@ -888,6 +954,7 @@ app.get('/api/contests', async (_req, res, next) => {
                ) END AS "winnerSubmission",
                c.created_at AS "createdAt", c.updated_at AS "updatedAt"
           FROM contests c LEFT JOIN videos v ON v.id = c.winner_submission_id
+         WHERE c.approval_status = 'approved'
          ORDER BY c.deadline DESC`),
       query(`
         SELECT id AS "_id", title, description, category, creator_id AS "creatorId",
@@ -914,7 +981,8 @@ app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
       WITH eligible AS (
         SELECT c.id AS contest_id, v.id AS video_id
           FROM contests c JOIN videos v ON v.contest_id = c.id
-         WHERE c.id = $1 AND c.status = 'open' AND v.id = $2
+         WHERE c.id = $1 AND c.status = 'open' AND c.approval_status = 'approved'
+           AND v.id = $2 AND v.moderation_status = 'approved'
       ), inserted AS (
         INSERT INTO contest_votes (contest_id, voter_fingerprint, video_id)
         SELECT contest_id, $3, video_id FROM eligible
@@ -926,8 +994,8 @@ app.post('/api/contests/:id/vote', requireAuth, async (req, res, next) => {
       RETURNING id AS "submissionId", votes_count AS "votesCount"`,
       [req.params.id, submissionId, fp]);
     if (!voted.rowCount) {
-      const contest = await query('SELECT status FROM contests WHERE id = $1', [req.params.id]);
-      if (!contest.rowCount) return res.status(404).json({ error: 'Contest not found' });
+      const contest = await query('SELECT status, approval_status FROM contests WHERE id = $1', [req.params.id]);
+      if (!contest.rowCount || contest.rows[0].approval_status !== 'approved') return res.status(404).json({ error: 'Contest not found' });
       if (contest.rows[0].status !== 'open') return res.status(400).json({ error: 'Voting is closed for this contest' });
       const duplicate = await query('SELECT 1 FROM contest_votes WHERE contest_id = $1 AND voter_fingerprint = $2', [req.params.id, fp]);
       if (duplicate.rowCount) return res.status(429).json({ error: 'Duplicate vote detected from this browser/network for this contest.' });
@@ -968,24 +1036,32 @@ app.post('/api/community/posts', requireAuth, async (req, res, next) => {
     const isStaff = ['admin', 'super_admin', 'editor'].includes(req.user.role);
     const problem = await checkSubmission(parsed.data, ['title', 'body']);
     if (problem) return res.status(422).json({ error: problem });
+    const autoApprove = await isAutoApprove('community_posts');
+    const moderationStatus = autoApprove ? 'approved' : 'pending';
     const result = await query(`
       INSERT INTO community_posts
         (submission_key, title, body, topic, author_id, author_name, author_role, author_verified, moderation_status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'approved')
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
       RETURNING id AS "_id", title, body, topic, author_id AS "authorId",
                 author_name AS "authorName", author_role AS "authorRole",
                 author_verified AS "authorVerified", moderation_status AS "moderationStatus",
                 shares_count AS "sharesCount", created_at AS "createdAt"`,
       [contentKey(parsed.data.body), parsed.data.title, parsed.data.body, parsed.data.topic,
-       req.user._id, memberName(req), req.user.role, Boolean(req.user.profileVerified || isStaff)]);
-    res.status(201).json({ post: { ...result.rows[0], likesCount: 0, comments: [] }, message: 'Post published.' });
+       req.user._id, memberName(req), req.user.role, Boolean(req.user.profileVerified || isStaff), moderationStatus]);
+    res.status(201).json({
+      post: { ...result.rows[0], likesCount: 0, comments: [] },
+      approvalPending: moderationStatus === 'pending',
+      message: moderationStatus === 'pending'
+        ? 'Post submitted for admin approval. It will be visible publicly after an administrator approves it.'
+        : 'Post published.',
+    });
   } catch (e) { next(e); }
 });
 
 app.post('/api/community/posts/:id/like', requireAuth, async (req, res, next) => {
   try {
     const key = voterKey(req);
-    const post = await query('SELECT id FROM community_posts WHERE id = $1', [req.params.id]);
+    const post = await query("SELECT id FROM community_posts WHERE id = $1 AND moderation_status = 'approved'", [req.params.id]);
     if (!post.rowCount) return res.status(404).json({ error: 'Post not found' });
     const prior = await query('SELECT 1 FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
     if (prior.rowCount) await query('DELETE FROM post_likes WHERE post_id = $1 AND voter_key = $2', [req.params.id, key]);
@@ -997,7 +1073,7 @@ app.post('/api/community/posts/:id/like', requireAuth, async (req, res, next) =>
 
 app.post('/api/community/posts/:id/share', requireAuth, async (req, res, next) => {
   try {
-    const result = await query('UPDATE community_posts SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 RETURNING shares_count AS "sharesCount"', [req.params.id]);
+    const result = await query("UPDATE community_posts SET shares_count = shares_count + 1, updated_at = NOW() WHERE id = $1 AND moderation_status = 'approved' RETURNING shares_count AS \"sharesCount\"", [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
     res.json(result.rows[0]);
   } catch (e) { next(e); }
@@ -1011,7 +1087,7 @@ app.post('/api/community/posts/:id/comments', requireAuth, async (req, res, next
     if (problem) return res.status(422).json({ error: problem });
     const result = await query(`
       INSERT INTO post_comments (post_id, author_name, author_role, body)
-      SELECT id, $2, $3, $4 FROM community_posts WHERE id = $1
+      SELECT id, $2, $3, $4 FROM community_posts WHERE id = $1 AND moderation_status = 'approved'
       RETURNING id, author_name AS "authorName", author_role AS "authorRole", body, created_at AS "createdAt"`,
       [req.params.id, memberName(req), req.user.role, parsed.data.body]);
     if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
@@ -1025,7 +1101,7 @@ app.post('/api/community/posts/:id/report', requireAuth, async (req, res, next) 
     if (!parsed.success) return res.status(400).json({ error: 'Please provide a reason for reporting' });
     const result = await query(`
       INSERT INTO post_reports (post_id, reported_by_name, reason)
-      SELECT id, $2, $3 FROM community_posts WHERE id = $1 RETURNING id`,
+      SELECT id, $2, $3 FROM community_posts WHERE id = $1 AND moderation_status = 'approved' RETURNING id`,
       [req.params.id, memberName(req), parsed.data.reason]);
     if (!result.rowCount) return res.status(404).json({ error: 'Post not found' });
     res.status(201).json({ reported: true });
@@ -1035,12 +1111,15 @@ app.post('/api/community/posts/:id/report', requireAuth, async (req, res, next) 
 app.get('/api/notifications', async (req, res, next) => {
   try {
     const values = [];
-    const where = req.query.role ? "(audience_role = 'all' OR audience_role = $1)" : "";
-    if (req.query.role) values.push(String(req.query.role));
+    const where = ["approval_status = 'approved'"];
+    if (req.query.role) {
+      values.push(String(req.query.role));
+      where.push("(audience_role = 'all' OR audience_role = $" + values.length + ")");
+    }
     const result = await query(`
       SELECT id AS "_id", title, message, audience_role AS "audienceRole",
              category, link_url AS "linkUrl", created_at AS "createdAt", updated_at AS "updatedAt"
-        FROM notifications ${where ? "WHERE " + where : ""}
+        FROM notifications WHERE ${where.join(' AND ')}
        ORDER BY created_at DESC LIMIT 30`, values);
     res.json({ items: result.rows });
   } catch (e) { next(e); }
@@ -1226,7 +1305,7 @@ app.get('/api/headlines', async (_req, res, next) => {
       query(`
         SELECT id AS "_id", text, link_url AS "linkUrl", category, sort_order AS "sortOrder"
           FROM ticker_headlines
-         WHERE active = TRUE
+         WHERE active = TRUE AND approval_status = 'approved'
          ORDER BY sort_order ASC, created_at DESC
          LIMIT 15`),
       query(`
@@ -1240,12 +1319,13 @@ app.get('/api/headlines', async (_req, res, next) => {
                publisher AS "sourceName", is_feed_item AS "isFeedItem",
                published_at AS "publishedAt"
           FROM science_items
-         WHERE is_sample_data = FALSE
+         WHERE is_sample_data = FALSE AND approval_status = 'approved'
          ORDER BY published_at DESC LIMIT 8`),
       query(`
         SELECT id AS "_id", title AS text, link_url AS "linkUrl", category,
                created_at AS "publishedAt"
           FROM notifications
+         WHERE approval_status = 'approved'
          ORDER BY created_at DESC LIMIT 4`),
     ]);
     const customItems = custom.rows.map(row => ({
@@ -1287,7 +1367,8 @@ app.get('/api/admin/overview', requireAuth, requireRole(...staffRoles), async (_
         (SELECT COUNT(*)::int FROM history_timeline) AS timeline,
         (SELECT COUNT(*)::int FROM forum_members) AS members,
         (SELECT COUNT(*)::int FROM academy_profiles) AS academies`);
-    res.json({ counts: result.rows[0] });
+    const pending = await pendingCounts();
+    res.json({ counts: result.rows[0], pending });
   } catch (e) { next(e); }
 });
 
@@ -1296,6 +1377,7 @@ app.get('/api/admin/users', requireAuth, requireRole('admin', 'super_admin'), as
     const result = await query(`
       SELECT id AS "_id", name, email, role, active,
              email_verified AS "emailVerified", profile_verified AS "profileVerified",
+             approval_status AS "approvalStatus",
              institution, district, qualifications, last_login_at AS "lastLoginAt",
              created_at AS "createdAt"
         FROM users ORDER BY created_at DESC LIMIT 200`);
@@ -1313,7 +1395,7 @@ app.post('/api/admin/users', requireAuth, requireRole('super_admin'), async (req
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user creation data', details: parsed.error.issues });
     const email = parsed.data.email.toLowerCase();
-    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const passwordHash = await hashPassword(parsed.data.password);
     const created = await query(`
       INSERT INTO users (name, email, password_hash, role, active, email_verified, profile_verified)
       VALUES ($1,$2,$3,$4,TRUE,TRUE,TRUE)
@@ -1335,12 +1417,16 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole('admin', 'super_admin
       active: z.boolean().optional(),
       profileVerified: z.boolean().optional(),
       emailVerified: z.boolean().optional(),
+      approvalStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid user update fields' });
     if ((parsed.data.role === 'super_admin' || parsed.data.role === 'admin') && req.user.role !== 'super_admin') {
       return res.status(403).json({ error: 'Only Super Admin can assign Admin or Super Admin roles' });
     }
-    const fields = { role: 'role', active: 'active', profileVerified: 'profile_verified', emailVerified: 'email_verified' };
+    const fields = {
+      role: 'role', active: 'active', profileVerified: 'profile_verified',
+      emailVerified: 'email_verified', approvalStatus: 'approval_status',
+    };
     const values = [], sets = [];
     for (const [key, column] of Object.entries(fields)) {
       if (parsed.data[key] !== undefined) { values.push(parsed.data[key]); sets.push(column + ' = $' + values.length); }
@@ -1351,7 +1437,8 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole('admin', 'super_admin
       UPDATE users SET ${sets.join(', ')}, updated_at = NOW()
        WHERE id = $${values.length}
        RETURNING id AS "_id", name, email, role, active,
-                 email_verified AS "emailVerified", profile_verified AS "profileVerified"`, values);
+                 email_verified AS "emailVerified", profile_verified AS "profileVerified",
+                 approval_status AS "approvalStatus"`, values);
     if (!updated.rowCount) return res.status(404).json({ error: 'User not found' });
     await recordAudit(req, 'ADMIN_UPDATE_USER', 'User', updated.rows[0]._id, JSON.stringify(parsed.data));
     res.json({ user: updated.rows[0] });
@@ -1417,6 +1504,9 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
     const parsed = articleSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid article data', details: parsed.error.issues });
     const d = parsed.data;
+    const definition = approvalModule('articles');
+    const autoApprove = await isAutoApprove('articles');
+    const reviewStatus = resolveCreateReviewState(definition, d.status, autoApprove);
     await client.query('BEGIN');
     const inserted = await client.query(`
       INSERT INTO articles
@@ -1426,8 +1516,8 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
                 published_at AS "publishedAt", pdf_url AS "pdfUrl", doi, license,
                 status, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`,
       [d.title, d.slug, d.category, d.abstract, d.fullText, d.issue || null,
-       d.status === 'published' ? (d.publishedAt ? new Date(d.publishedAt) : new Date()) : null,
-       d.pdfUrl || null, d.doi || null, d.license || null, d.status, req.user._id]);
+       reviewStatus === 'published' ? (d.publishedAt ? new Date(d.publishedAt) : new Date()) : null,
+       d.pdfUrl || null, d.doi || null, d.license || null, reviewStatus, req.user._id]);
     const id = inserted.rows[0]._id;
     for (let i = 0; i < d.authors.length; i++) {
       const a = d.authors[i];
@@ -1437,8 +1527,14 @@ app.post('/api/admin/articles', requireAuth, requireRole(...staffRoles), moderat
     for (let i = 0; i < d.keywords.length; i++) await client.query('INSERT INTO article_keywords (article_id,keyword,position) VALUES ($1,$2,$3) ', [id, d.keywords[i], i]);
     for (let i = 0; i < d.references.length; i++) await client.query('INSERT INTO article_references (article_id,reference_text,position) VALUES ($1,$2,$3)', [id, d.references[i], i]);
     await client.query('COMMIT');
-    await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, d.title);
-    res.status(201).json({ article: inserted.rows[0] });
+    await recordAudit(req, 'CREATE_ARTICLE', 'Article', id, `${d.title} (status=${reviewStatus})`);
+    res.status(201).json({
+      article: inserted.rows[0],
+      approvalPending: reviewStatus === definition.pendingValue,
+      message: reviewStatus === definition.pendingValue
+        ? 'Saved for admin approval. It will be published after an administrator approves it.'
+        : undefined,
+    });
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     if (e.code === '23505') return res.status(409).json({ error: e.constraint?.includes('slug') ? 'Slug already exists' : 'Duplicate article data' });
@@ -1568,10 +1664,13 @@ app.post('/api/admin/issues', requireAuth, requireRole(...staffRoles), moderateF
       year:z.number().int().min(1900).max(2200), publishedAt:z.string().optional().nullable(),
       coverImageUrl:z.string().max(500).optional().or(z.literal('')),
       pdfUrl:z.string().max(500).optional().or(z.literal('')),
-      description:z.string().max(3000).optional(), status:z.enum(['draft','published','archived']).optional().default('published')
+      description:z.string().max(3000).optional(), status:z.enum(['pending','draft','published','rejected','archived']).optional().default('published')
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error:'Invalid issue data', details:parsed.error.issues });
     const d=parsed.data;
+    const definition = approvalModule('issues');
+    const autoApprove = await isAutoApprove('issues');
+    const reviewStatus = resolveCreateReviewState(definition, d.status, autoApprove);
     const result=await query(`
       INSERT INTO issues (title,magazine,volume,issue_number,year,published_at,cover_image_url,pdf_url,description,status)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -1579,9 +1678,15 @@ app.post('/api/admin/issues', requireAuth, requireRole(...staffRoles), moderateF
                 published_at AS "publishedAt",cover_image_url AS "coverImageUrl",
                 pdf_url AS "pdfUrl",description,status,created_at AS "createdAt",updated_at AS "updatedAt"`,
       [d.title,d.magazine,d.volume,d.issueNumber,d.year,d.publishedAt?new Date(d.publishedAt):new Date(),
-       d.coverImageUrl||'',d.pdfUrl||'',d.description||'',d.status]);
-    await recordAudit(req,'CREATE_ISSUE','Issue',result.rows[0]._id,result.rows[0].title);
-    res.status(201).json({issue:result.rows[0]});
+       d.coverImageUrl||'',d.pdfUrl||'',d.description||'',reviewStatus]);
+    await recordAudit(req,'CREATE_ISSUE','Issue',result.rows[0]._id,`${result.rows[0].title} (status=${reviewStatus})`);
+    res.status(201).json({
+      issue: result.rows[0],
+      approvalPending: reviewStatus === definition.pendingValue,
+      message: reviewStatus === definition.pendingValue
+        ? 'Saved for admin approval. It will be published after an administrator approves it.'
+        : undefined,
+    });
   } catch(e) { if(e.code==='23505') return res.status(409).json({error:'This issue number already exists for that volume and year'}); next(e); }
 });
 
@@ -1649,19 +1754,19 @@ app.patch('/api/admin/videos/:id/moderate', requireAuth, requireRole(...staffRol
 });
 
 app.post('/api/admin/contests', requireAuth, requireRole(...staffRoles), moderateFields(['title','rules']), async(req,res,next)=>{
- try{const p=z.object({title:z.string().trim().min(3).max(220),category:z.string().max(100).optional().default('Science Experiments'),rules:z.string().trim().min(5).max(4000),deadline:deadlineDateSchema,status:z.enum(['open','judging','completed']).optional().default('open')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest details',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO contests(title,category,rules,deadline,status) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.category,d.rules,new Date(d.deadline),d.status]);await recordAudit(req,'CREATE_CONTEST','Contest',r.rows[0]._id,r.rows[0].title);res.status(201).json({contest:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({title:z.string().trim().min(3).max(220),category:z.string().max(100).optional().default('Science Experiments'),rules:z.string().trim().min(5).max(4000),deadline:deadlineDateSchema,status:z.enum(['open','judging','completed']).optional().default('open')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest details',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('contests');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO contests(title,category,rules,deadline,status,approval_status) VALUES($1,$2,$3,$4,$5,$6) RETURNING id AS "_id",title,category,rules,deadline,status,approval_status AS "approvalStatus",winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.category,d.rules,new Date(d.deadline),d.status,approvalStatus]);await recordAudit(req,'CREATE_CONTEST','Contest',r.rows[0]._id,`${r.rows[0].title} (approval=${approvalStatus})`);res.status(201).json({contest:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 app.patch('/api/admin/contests/:id/judge',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
  try{const p=z.object({status:z.enum(['open','judging','completed']).optional().default('completed'),winnerSubmissionId:uuidSchema.nullable().optional()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid contest judgement'});const r=await query(`UPDATE contests SET status=$2,winner_submission_id=$3,updated_at=NOW() WHERE id=$1 RETURNING id AS "_id",title,category,rules,deadline,status,winner_submission_id AS "winnerSubmissionId",created_at AS "createdAt",updated_at AS "updatedAt"`,[req.params.id,p.data.status,p.data.winnerSubmissionId||null]);if(!r.rowCount)return res.status(404).json({error:'Contest not found'});await recordAudit(req,'JUDGE_CONTEST','Contest',r.rows[0]._id,`status=${r.rows[0].status}`);res.json({contest:r.rows[0]});}catch(e){next(e);}
 });
 app.post('/api/admin/science-feed',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary']),async(req,res,next)=>{
- try{const p=z.object({title:z.string().trim().min(4).max(300),summary:z.string().trim().min(10).max(3000),category:z.enum(['Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research']).default('Research'),publisher:z.string().trim().min(2).max(180),sourceUrl:z.string().url().max(500),publishedAt:z.string().optional(),trending:z.boolean().optional().default(false)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid science item',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO science_items(title,summary,category,publisher,source_url,published_at,trending,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,FALSE) RETURNING id AS "_id",title,summary,category,publisher,source_url AS "sourceUrl",published_at AS "publishedAt",trending,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.summary,d.category,d.publisher,d.sourceUrl,d.publishedAt?new Date(d.publishedAt):new Date(),d.trending]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({title:z.string().trim().min(4).max(300),summary:z.string().trim().min(10).max(3000),category:z.enum(['Space & Astronomy','AI & Technology','Physics','Chemistry','Biology','Environment','Experiments','Research']).default('Research'),publisher:z.string().trim().min(2).max(180),sourceUrl:z.string().url().max(500),publishedAt:z.string().optional(),trending:z.boolean().optional().default(false)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid science item',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('science_items');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO science_items(title,summary,category,publisher,source_url,published_at,trending,is_sample_data,approval_status) VALUES($1,$2,$3,$4,$5,$6,$7,FALSE,$8) RETURNING id AS "_id",title,summary,category,publisher,source_url AS "sourceUrl",published_at AS "publishedAt",trending,is_sample_data AS "isSampleData",approval_status AS "approvalStatus",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.summary,d.category,d.publisher,d.sourceUrl,d.publishedAt?new Date(d.publishedAt):new Date(),d.trending,approvalStatus]);res.status(201).json({item:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 app.post('/api/admin/opportunities',requireAuth,requireRole(...staffRoles),moderateFields(['title','summary','eligibility']),async(req,res,next)=>{
- try{const p=z.object({title:z.string().trim().min(4).max(260),organization:z.string().trim().min(2).max(200),type:z.enum(['Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam']).default('Government Exam'),eligibility:z.string().trim().min(3).max(1000),deadline:deadlineDateSchema,location:z.string().max(160).optional().default('India'),applyUrl:z.string().url().max(500),summary:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid opportunity payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO opportunities(title,organization,type,eligibility,deadline,location,apply_url,summary,is_sample_data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,FALSE) RETURNING id AS "_id",title,organization,type,eligibility,deadline,location,apply_url AS "applyUrl",summary,is_sample_data AS "isSampleData",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.organization,d.type,d.eligibility,new Date(d.deadline),d.location,d.applyUrl,d.summary]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({title:z.string().trim().min(4).max(260),organization:z.string().trim().min(2).max(200),type:z.enum(['Government Job','Research Vacancy','Private Science Job','Internship','Fellowship','Scholarship','Government Exam']).default('Government Exam'),eligibility:z.string().trim().min(3).max(1000),deadline:deadlineDateSchema,location:z.string().max(160).optional().default('India'),applyUrl:z.string().url().max(500),summary:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid opportunity payload',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('opportunities');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO opportunities(title,organization,type,eligibility,deadline,location,apply_url,summary,is_sample_data,approval_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,FALSE,$9) RETURNING id AS "_id",title,organization,type,eligibility,deadline,location,apply_url AS "applyUrl",summary,is_sample_data AS "isSampleData",approval_status AS "approvalStatus",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.organization,d.type,d.eligibility,new Date(d.deadline),d.location,d.applyUrl,d.summary,approvalStatus]);res.status(201).json({item:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 app.post('/api/admin/journals',requireAuth,requireRole(...staffRoles),moderateFields(['description']),async(req,res,next)=>{
- try{const p=z.object({name:z.string().trim().min(3).max(240),publisher:z.string().trim().min(2).max(200),scope:z.enum(['Indian','International','Open-Access','Research Report','Educational Resource']).default('Open-Access'),discipline:z.string().max(120).optional().default('Multidisciplinary Science'),issn:z.string().max(50).optional().default(''),accessType:z.string().max(100).optional().default('Open Access'),url:z.string().url().max(500),description:z.string().max(1500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid journal entry',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO journal_entries(name,publisher,scope,discipline,issn,access_type,url,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id AS "_id",name,publisher,scope,discipline,issn,access_type AS "accessType",url,description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.name,d.publisher,d.scope,d.discipline,d.issn,d.accessType,d.url,d.description]);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({name:z.string().trim().min(3).max(240),publisher:z.string().trim().min(2).max(200),scope:z.enum(['Indian','International','Open-Access','Research Report','Educational Resource']).default('Open-Access'),discipline:z.string().max(120).optional().default('Multidisciplinary Science'),issn:z.string().max(50).optional().default(''),accessType:z.string().max(100).optional().default('Open Access'),url:z.string().url().max(500),description:z.string().max(1500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid journal entry',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('journal_entries');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO journal_entries(name,publisher,scope,discipline,issn,access_type,url,description,approval_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id AS "_id",name,publisher,scope,discipline,issn,access_type AS "accessType",url,description,approval_status AS "approvalStatus",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.name,d.publisher,d.scope,d.discipline,d.issn,d.accessType,d.url,d.description,approvalStatus]);res.status(201).json({item:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 app.post('/api/admin/science-feed/refresh',requireAuth,requireRole(...staffRoles),async(req,res,next)=>{
  try{const result=await refreshScienceFeeds();await recordAudit(req,'REFRESH_SCIENCE_FEED','ScienceFeed','',result.message);res.json({result,status:result});}catch(e){next(e);}
@@ -1676,13 +1781,144 @@ app.post('/api/admin/press-releases/refresh',requireAuth,requireRole(...staffRol
  try{const feed=await pressFeedService.refresh();let message='Press feeds refreshed.';if(!feed.status.configured)message='PRESS_FEED_URLS is not configured. Admin press releases are unaffected.';else if(feed.status.partial)message='Some press feeds could not be reached. Admin releases and cached items were kept.';else if(!feed.status.ok)message=feed.items.length?'Press feeds could not be reached. Admin releases and cached items were kept.':'Press feeds could not be reached. Admin releases are unaffected.';const result={...feed.status,itemCount:feed.items.length,message};await recordAudit(req,'REFRESH_PRESS_FEEDS','PressFeed','',result.message);res.json({result,status:feed.status,itemCount:feed.items.length});}catch(e){next(e);}
 });
 app.post('/api/admin/live-sessions',requireAuth,requireRole(...staffRoles),moderateFields(['title','description']),async(req,res,next)=>{
- try{const p=z.object({title:z.string().trim().min(4).max(240),speaker:z.string().trim().min(2).max(160),sessionType:z.enum(['Live Webinar','Science Seminar','Online Class','Recorded Session']).default('Live Webinar'),scheduledAt:sessionDateTimeSchema,streamUrl:z.string().max(500).optional().default(''),recordingUrl:z.string().max(500).optional().default(''),description:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid live session payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id AS "_id",title,speaker,session_type AS "sessionType",scheduled_at AS "scheduledAt",stream_url AS "streamUrl",recording_url AS "recordingUrl",description,created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.speaker,d.sessionType,new Date(d.scheduledAt),d.streamUrl,d.recordingUrl,d.description]);res.status(201).json({session:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({title:z.string().trim().min(4).max(240),speaker:z.string().trim().min(2).max(160),sessionType:z.enum(['Live Webinar','Science Seminar','Online Class','Recorded Session']).default('Live Webinar'),scheduledAt:sessionDateTimeSchema,streamUrl:z.string().max(500).optional().default(''),recordingUrl:z.string().max(500).optional().default(''),description:z.string().max(2000).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid live session payload',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('live_sessions');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO live_sessions(title,speaker,session_type,scheduled_at,stream_url,recording_url,description,approval_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id AS "_id",title,speaker,session_type AS "sessionType",scheduled_at AS "scheduledAt",stream_url AS "streamUrl",recording_url AS "recordingUrl",description,approval_status AS "approvalStatus",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.speaker,d.sessionType,new Date(d.scheduledAt),d.streamUrl,d.recordingUrl,d.description,approvalStatus]);res.status(201).json({session:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 app.post('/api/admin/notifications',requireAuth,requireRole(...staffRoles),moderateFields(['title','message']),async(req,res,next)=>{
- try{const p=z.object({title:z.string().trim().min(3).max(200),message:z.string().trim().min(4).max(1500),audienceRole:z.string().max(60).optional().default('all'),category:z.string().max(80).optional().default('announcement'),linkUrl:z.string().max(500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid notification payload',details:p.error.issues});const d=p.data;const r=await query(`INSERT INTO notifications(title,message,audience_role,category,link_url) VALUES($1,$2,$3,$4,$5) RETURNING id AS "_id",title,message,audience_role AS "audienceRole",category,link_url AS "linkUrl",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.message,d.audienceRole,d.category,d.linkUrl]);await recordAudit(req,'CREATE_NOTIFICATION','NotificationItem',r.rows[0]._id,r.rows[0].title);res.status(201).json({item:r.rows[0]});}catch(e){next(e);}
+ try{const p=z.object({title:z.string().trim().min(3).max(200),message:z.string().trim().min(4).max(1500),audienceRole:z.string().max(60).optional().default('all'),category:z.string().max(80).optional().default('announcement'),linkUrl:z.string().max(500).optional().default('')}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid notification payload',details:p.error.issues});const d=p.data;const autoApprove=await isAutoApprove('notifications');const approvalStatus=autoApprove?'approved':'pending';const r=await query(`INSERT INTO notifications(title,message,audience_role,category,link_url,approval_status) VALUES($1,$2,$3,$4,$5,$6) RETURNING id AS "_id",title,message,audience_role AS "audienceRole",category,link_url AS "linkUrl",approval_status AS "approvalStatus",created_at AS "createdAt",updated_at AS "updatedAt"`,[d.title,d.message,d.audienceRole,d.category,d.linkUrl,approvalStatus]);await recordAudit(req,'CREATE_NOTIFICATION','NotificationItem',r.rows[0]._id,`${r.rows[0].title} (approval=${approvalStatus})`);res.status(201).json({item:r.rows[0],approvalPending:approvalStatus==='pending',message:approvalStatus==='pending'?'Saved for admin approval. It will be visible publicly after an administrator approves it.':undefined});}catch(e){next(e);}
 });
 
-function registerContentResource({ route, table, selectSql, orderSql, schema, fieldMap, uploadMap = {}, moderationFields = [], targetType }) {
+// --- APPROVAL CONTROL (per-module settings, pending queue, manual + bulk approval) ---
+app.get('/api/admin/approval-settings', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+  try {
+    await ensureApprovalSettings();
+    const [settings, counts] = await Promise.all([
+      query(`SELECT s.module, s.auto_approve AS "autoApprove", s.updated_by AS "updatedBy",
+                    s.updated_at AS "updatedAt", u.email AS "updatedByEmail"
+               FROM approval_settings s LEFT JOIN users u ON u.id = s.updated_by`),
+      pendingCounts(),
+    ]);
+    const byKey = new Map(settings.rows.map((row) => [row.module, row]));
+    const items = APPROVAL_MODULES.map((definition) => {
+      const row = byKey.get(definition.key);
+      return {
+        module: definition.key,
+        label: definition.label,
+        description: definition.description,
+        mode: definition.mode,
+        defaultAutoApprove: definition.defaultAutoApprove,
+        autoApprove: row ? Boolean(row.autoApprove) : definition.defaultAutoApprove,
+        updatedAt: row?.updatedAt || null,
+        updatedByEmail: row?.updatedByEmail || null,
+        pendingCount: counts[definition.key] ?? 0,
+      };
+    });
+    res.json({ items, canToggle: ['admin', 'super_admin'].includes(req.user.role) });
+  } catch (e) { next(e); }
+});
+
+app.patch('/api/admin/approval-settings/:module', requireAuth, requireRole('admin', 'super_admin'), async (req, res, next) => {
+  try {
+    const definition = approvalModule(req.params.module);
+    if (!definition) return res.status(404).json({ error: 'Unknown approval module' });
+    const parsed = z.object({ autoApprove: z.boolean() }).safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: 'autoApprove must be true or false' });
+    await ensureApprovalSettings();
+    const result = await query(`
+      UPDATE approval_settings
+         SET auto_approve = $2, updated_by = $3, updated_at = NOW()
+       WHERE module = $1
+       RETURNING module, auto_approve AS "autoApprove", updated_by AS "updatedBy", updated_at AS "updatedAt"`,
+      [definition.key, parsed.data.autoApprove, req.user._id]);
+    await recordAudit(req, 'UPDATE_APPROVAL_SETTING', 'ApprovalSetting', definition.key, `autoApprove=${parsed.data.autoApprove ? 'ON' : 'OFF'}`);
+    res.json({
+      setting: result.rows[0],
+      message: `${definition.label}: auto-approval ${parsed.data.autoApprove ? 'ON' : 'OFF'}.`,
+    });
+  } catch (e) { next(e); }
+});
+
+app.get('/api/admin/approvals/pending', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+  try {
+    const requested = req.query.module ? String(req.query.module) : '';
+    const definitions = requested ? [approvalModule(requested)].filter(Boolean) : APPROVAL_MODULES;
+    if (requested && !definitions.length) return res.status(404).json({ error: 'Unknown approval module' });
+    const modules = await Promise.all(definitions.map(async (definition) => ({
+      module: definition.key,
+      label: definition.label,
+      items: (await query(pendingListSql(definition))).rows,
+    })));
+    res.json({ modules });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/admin/approvals/approve-all', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+  const requested = req.body?.module ? String(req.body.module) : '';
+  let definitions = APPROVAL_MODULES;
+  if (requested) {
+    const definition = approvalModule(requested);
+    if (!definition) return res.status(404).json({ error: 'Unknown approval module' });
+    definitions = [definition];
+  }
+  const client = await pool.connect();
+  try {
+    const approved = {};
+    let total = 0;
+    await client.query('BEGIN');
+    for (const definition of definitions) {
+      const { text, values } = approveAllSql(definition, req.user._id);
+      const result = await client.query(text, values);
+      if (!result.rowCount) continue;
+      approved[definition.key] = result.rowCount;
+      total += result.rowCount;
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, actor_email, actor_role, action, target_type, target_id, details)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [req.user._id, req.user.email, req.user.role, 'APPROVE_ALL_PENDING', definition.label, definition.key,
+         `Approved ${result.rowCount} pending ${definition.label} item(s)`],
+      );
+    }
+    await client.query('COMMIT');
+    res.json({
+      approved, total, module: requested || 'all',
+      message: total ? `Approved ${total} pending item(s).` : 'No pending items to approve.',
+    });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(e);
+  } finally { client.release(); }
+});
+
+app.post('/api/admin/approvals/:module/:id/approve', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+  try {
+    const definition = approvalModule(req.params.module);
+    if (!definition) return res.status(404).json({ error: 'Unknown approval module' });
+    if (!uuidSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid item id' });
+    const parsed = z.object({ note: z.string().trim().max(1000).optional().default('') }).safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid review note', details: parsed.error.issues });
+    const { text, values } = approveOneSql(definition, req.params.id, req.user._id, parsed.data.note);
+    const result = await query(text, values);
+    if (!result.rowCount) return res.status(404).json({ error: `${definition.label} item not found` });
+    await recordAudit(req, `APPROVE_${definition.key.toUpperCase()}`, definition.label, req.params.id, result.rows[0].title || '');
+    res.json({ approved: true, module: definition.key, item: result.rows[0], message: `${definition.label} item approved.` });
+  } catch (e) { next(e); }
+});
+
+app.post('/api/admin/approvals/:module/:id/reject', requireAuth, requireRole(...staffRoles), async (req, res, next) => {
+  try {
+    const definition = approvalModule(req.params.module);
+    if (!definition) return res.status(404).json({ error: 'Unknown approval module' });
+    if (!uuidSchema.safeParse(req.params.id).success) return res.status(400).json({ error: 'Invalid item id' });
+    const parsed = z.object({ note: z.string().trim().max(1000).optional().default('') }).safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid review note', details: parsed.error.issues });
+    const { text, values } = rejectOneSql(definition, req.params.id, req.user._id, parsed.data.note);
+    const result = await query(text, values);
+    if (!result.rowCount) return res.status(404).json({ error: `${definition.label} item not found` });
+    await recordAudit(req, `REJECT_${definition.key.toUpperCase()}`, definition.label, req.params.id, result.rows[0].title || '');
+    res.json({ rejected: true, module: definition.key, item: result.rows[0], message: `${definition.label} item rejected.` });
+  } catch (e) { next(e); }
+});
+
+function registerContentResource({ route, moduleKey = route, table, selectSql, orderSql, schema, fieldMap, uploadMap = {}, moderationFields = [], targetType }) {
   const updateSchema = schema.partial();
 
   function collectEntries(data) {
@@ -1709,6 +1945,18 @@ function registerContentResource({ route, table, selectSql, orderSql, schema, fi
       for (const [field, key] of Object.entries(uploadMap)) {
         if (uploaded[field]) data[key] = uploaded[field];
       }
+      const definition = approvalModule(moduleKey);
+      let pendingApproval = false;
+      if (definition) {
+        const autoApprove = await isAutoApprove(definition.key);
+        if (definition.mode === 'approval') {
+          data.approvalStatus = resolveCreateReviewState(definition, undefined, autoApprove);
+          pendingApproval = data.approvalStatus === definition.pendingValue;
+        } else {
+          data.status = resolveCreateReviewState(definition, data.status, autoApprove);
+          pendingApproval = data.status === definition.pendingValue;
+        }
+      }
       const entries = collectEntries(data);
       const columns = entries.map(([column]) => column);
       const values = entries.map(([, value]) => value);
@@ -1723,8 +1971,14 @@ function registerContentResource({ route, table, selectSql, orderSql, schema, fi
         values,
       );
       const row = result.rows[0];
-      await recordAudit(req, `CREATE_${targetType}`, targetType, row._id, String(data.title || data.name || data.text || data.year || ''));
-      res.status(201).json({ item: row });
+      await recordAudit(req, `CREATE_${targetType}`, targetType, row._id, `${String(data.title || data.name || data.text || data.year || '')}${pendingApproval ? ' (pending approval)' : ''}`);
+      res.status(201).json({
+        item: row,
+        approvalPending: pendingApproval,
+        message: pendingApproval
+          ? 'Saved for admin approval. It will be visible publicly after an administrator approves it.'
+          : undefined,
+      });
     } catch (e) {
       await cleanupStoredUploads(stored);
       if (e.code === '23505') return res.status(409).json({ error: `Duplicate ${targetType.toLowerCase()} value. Use a unique slug/name.` });
@@ -1784,7 +2038,7 @@ function registerContentResource({ route, table, selectSql, orderSql, schema, fi
   });
 }
 
-const contentStatusSchema = z.enum(['draft', 'published', 'archived']).optional().default('published');
+const contentStatusSchema = z.enum(['pending', 'draft', 'published', 'rejected', 'archived']).optional().default('published');
 const sortOrderSchema = z.preprocess(
   value => (value === '' || value === null || value === undefined ? undefined : Number(value)),
   z.number().int().min(0).max(100000).optional().default(0),
@@ -1797,6 +2051,7 @@ const contentDateSchema = z.preprocess(value => {
 
 registerContentResource({
   route: 'programs',
+  moduleKey: 'programs',
   table: 'programs',
   targetType: 'Program',
   selectSql: `id AS "_id", title, category, summary, description, location,
@@ -1830,6 +2085,7 @@ registerContentResource({
 
 registerContentResource({
   route: 'projects',
+  moduleKey: 'projects',
   table: 'student_projects',
   targetType: 'StudentProject',
   selectSql: `id AS "_id", title, students, school, district, class_level AS "classLevel",
@@ -1867,6 +2123,7 @@ registerContentResource({
 
 registerContentResource({
   route: 'press-releases',
+  moduleKey: 'press_releases',
   table: 'press_releases',
   targetType: 'PressRelease',
   selectSql: `id AS "_id", title, slug, summary, body, category, location,
@@ -1897,6 +2154,7 @@ registerContentResource({
 
 registerContentResource({
   route: 'timeline',
+  moduleKey: 'timeline',
   table: 'history_timeline',
   targetType: 'TimelineEntry',
   selectSql: `id AS "_id", year, title, description, sort_order AS "sortOrder", status,
@@ -1915,6 +2173,7 @@ registerContentResource({
 
 registerContentResource({
   route: 'members',
+  moduleKey: 'members',
   table: 'forum_members',
   targetType: 'ForumMember',
   selectSql: `id AS "_id", name, designation, district, bio, photo_url AS "photoUrl",
@@ -1942,6 +2201,7 @@ registerContentResource({
 
 registerContentResource({
   route: 'academy-profiles',
+  moduleKey: 'academy_profiles',
   table: 'academy_profiles',
   targetType: 'AcademyProfile',
   selectSql: `id AS "_id", name, tagline, description, exams, highlights, location,
@@ -1971,13 +2231,18 @@ registerContentResource({
 
 registerContentResource({
   route: 'ticker-headlines',
+  moduleKey: 'ticker_headlines',
   table: 'ticker_headlines',
   targetType: 'TickerHeadline',
   selectSql: `id AS "_id", text, link_url AS "linkUrl", category, active,
+    approval_status AS "approvalStatus",
     sort_order AS "sortOrder", created_at AS "createdAt", updated_at AS "updatedAt"`,
   orderSql: 'sort_order ASC, created_at DESC',
   moderationFields: ['text', 'category'],
-  fieldMap: { text: 'text', linkUrl: 'link_url', category: 'category', active: 'active', sortOrder: 'sort_order' },
+  fieldMap: {
+    text: 'text', linkUrl: 'link_url', category: 'category', active: 'active',
+    sortOrder: 'sort_order', approvalStatus: 'approval_status',
+  },
   schema: z.object({
     text: z.string().trim().min(3).max(240),
     linkUrl: z.string().trim().max(500).optional().default(''),

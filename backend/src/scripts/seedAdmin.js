@@ -1,5 +1,5 @@
-import bcrypt from 'bcryptjs';
-import { query, closeDatabase } from '../../src/db.js';
+import { hashPassword } from '../password.js';
+import { query, closeDatabase } from '../db.js';
 
 const email = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
 const password = process.env.ADMIN_PASSWORD || '';
@@ -15,7 +15,7 @@ try {
   const existing = await query('SELECT id FROM users WHERE email = $1 LIMIT 1', [email]);
   if (existing.rowCount) console.log(`User already exists: ${email}; no changes made.`);
   else {
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
     await query(`INSERT INTO users (name,email,password_hash,role,active,email_verified,profile_verified)
       VALUES ($1,$2,$3,$4,TRUE,TRUE,TRUE)`, [name,email,passwordHash,role]);
     console.log(`Administrator created: ${email} (${role})`);

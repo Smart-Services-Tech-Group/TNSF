@@ -92,6 +92,21 @@ th { color: var(--navy); font-weight: 700; background: var(--bg); }
 .evidence { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 10px; }
 .evidence > div { padding: 10px; background: var(--bg); overflow-wrap: anywhere; }
 button:disabled { opacity: .65; cursor: wait; }
+.nav-badge { margin-left: auto; background: var(--saffron); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 10px; }
+.badge-pending { background: #fff4e5; color: #8a4b00; border: 1px solid #f5c98a; }
+.approval-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.approval-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.approval-lock { display: flex; align-items: center; gap: 6px; background: var(--navy-light); color: var(--navy); padding: 9px 12px; border-radius: 3px; margin: 12px 0 0; font-size: 13px; }
+.approval-switch-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.switch { position: relative; width: 42px; height: 24px; border-radius: 999px; border: 1px solid var(--border); background: #cbd5e1; padding: 0; flex: none; transition: background .15s ease; }
+.switch:not(:disabled) { cursor: pointer; }
+.switch:disabled { cursor: not-allowed; opacity: .6; }
+.switch .switch-knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s ease; }
+.switch.on { background: var(--green); border-color: var(--green); }
+.switch.on .switch-knob { transform: translateX(18px); }
+.approval-pending-row > td { background: var(--bg); padding: 12px 10px; }
+.approval-pending-row table { background: var(--white); }
+.approval-table td { vertical-align: top; }
 @media (max-width: 700px) {
   .main { padding: 12px; }
   .panel { padding: 12px; }

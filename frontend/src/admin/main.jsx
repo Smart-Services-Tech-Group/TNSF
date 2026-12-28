@@ -12,6 +12,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Users,
   Video,
@@ -19,6 +20,7 @@ import {
 import './style.css';
 import JournalScreening from './JournalScreening.jsx';
 import ApprovalsPanel from './ApprovalsPanel.jsx';
+import ApprovalControlPanel from './ApprovalControlPanel.jsx';
 import ProgramsPanel from './ProgramsPanel.jsx';
 import PressPanel from './PressPanel.jsx';
 import HomepagePanel from './HomepagePanel.jsx';
@@ -29,6 +31,7 @@ const API = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
 
 const tabs = [
   ['overview', 'Overview & Analytics', LayoutDashboard],
+  ['approval_control', 'Approval Control', SlidersHorizontal],
   ['approvals', 'Journal Approvals', ShieldCheck],
   ['articles', 'Articles & Issues', FileText],
   ['users', 'Users & Roles', Users],
@@ -51,6 +54,7 @@ function App() {
   const [notice, setNotice] = useState('');
 
   const [counts, setCounts] = useState({});
+  const [pending, setPending] = useState({});
   const [articles, setArticles] = useState([]);
   const [users, setUsers] = useState([]);
   const [posts, setPosts] = useState([]);
@@ -189,6 +193,7 @@ function App() {
       ]);
 
       if (ov.counts) setCounts(ov.counts);
+      if (ov.pending) setPending(ov.pending);
       if (arts.items) setArticles(arts.items);
       if (usrs.items) setUsers(usrs.items);
       if (psts.items) setPosts(psts.items);
@@ -279,6 +284,7 @@ function App() {
   }
 
   const isSuperAdmin = user?.role === 'super_admin';
+  const pendingTotal = Object.values(pending || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
 
   return (
     <div className="app">
@@ -299,6 +305,9 @@ function App() {
             onClick={() => { setNotice(''); setError(''); if (key === 'screening') openScreening(); else setTab(key); }}
           >
             <Icon size={16} /> {label}
+            {key === 'approval_control' && pendingTotal > 0 && (
+              <span className="nav-badge" aria-label={`${pendingTotal} pending approvals`}>{pendingTotal}</span>
+            )}
           </button>
         ))}
         <button type="button" className="nav-btn" style={{ marginTop: 'auto' }} onClick={logout}>
@@ -323,6 +332,7 @@ function App() {
               <div className="stat-card"><b>{counts.articles ?? articles.length}</b><span>Total Articles</span></div>
               <div className="stat-card"><b>{counts.publishedArticles ?? articles.filter((a) => a.status === 'published').length}</b><span>Published Articles</span></div>
               <div className="stat-card"><b>{counts.pendingArticles ?? articles.filter((a) => a.status === 'pending_approval').length}</b><span>Pending Journal Approvals</span></div>
+              <div className="stat-card"><b>{pendingTotal}</b><span>Pending Approvals (all modules)</span></div>
               <div className="stat-card"><b>{counts.users ?? users.length}</b><span>Registered Users</span></div>
               <div className="stat-card"><b>{counts.pendingPosts ?? posts.filter((p) => p.moderationStatus === 'pending').length}</b><span>Pending Community Posts</span></div>
               <div className="stat-card"><b>{counts.videos ?? videos.length}</b><span>Short Videos</span></div>
@@ -454,7 +464,7 @@ function App() {
                 onSubmit={handleAction(async (e) => {
                   e.preventDefault();
                   try {
-                    await api('/admin/articles', {
+                    const data = await api('/admin/articles', {
                       method: 'POST',
                       body: JSON.stringify({
                         ...artForm,
@@ -463,7 +473,7 @@ function App() {
                       }),
                     });
                     setArtForm({ title: '', slug: '', category: 'Science', abstract: '', authors: '', keywords: '', pdfUrl: '', status: 'draft', fullText: '' });
-                    setNotice('Article saved.');
+                    setNotice(data.message || 'Article saved.');
                     loadAll(token);
                   } catch (err) {
                     setError(err.message);
@@ -476,7 +486,9 @@ function App() {
                 <label>Status
                   <select value={artForm.status} onChange={(e) => setArtForm({ ...artForm, status: e.target.value })}>
                     <option value="draft">Draft</option>
-                    <option value="published">Published</option>
+                    <option value="published">Published (auto-approval rules apply)</option>
+                    <option value="pending_approval">Pending approval</option>
+                    <option value="rejected">Rejected</option>
                     <option value="archived">Archived</option>
                   </select>
                 </label>
@@ -498,7 +510,7 @@ function App() {
                 onSubmit={handleAction(async (e) => {
                   e.preventDefault();
                   try {
-                    await api('/admin/issues', {
+                    const data = await api('/admin/issues', {
                       method: 'POST',
                       body: JSON.stringify({
                         ...issueForm,
@@ -507,7 +519,7 @@ function App() {
                         year: Number(issueForm.year),
                       }),
                     });
-                    setNotice('Issue created.');
+                    setNotice(data.message || 'Issue created.');
                     loadAll(token);
                   } catch (err) {
                     setError(err.message);
@@ -573,8 +585,44 @@ function App() {
                       <td><strong>{u.name}</strong><br /><small>{u.email}</small></td>
                       <td><span className="badge">{u.role}</span></td>
                       <td>{u.profileVerified ? 'Verified' : 'Unverified'}</td>
-                      <td>{u.active ? 'Active' : 'Suspended'}</td>
+                      <td>
+                        {u.active ? 'Active' : 'Suspended'}
+                        <br />
+                        <span className={u.approvalStatus === 'pending' ? 'badge badge-pending' : 'badge'}>
+                          {u.approvalStatus === 'pending' ? 'pending approval' : (u.approvalStatus || 'approved')}
+                        </span>
+                      </td>
                       <td className="row-actions">
+                        {u.approvalStatus !== 'approved' && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn primary"
+                              onClick={handleAction(async () => {
+                                const data = await api(`/admin/approvals/users/${u._id}/approve`, { method: 'POST', body: JSON.stringify({}) });
+                                setNotice(data.message || 'User approved.');
+                                loadAll(token);
+                              })}
+                            >
+                              <CheckCircle size={13} /> Approve
+                            </button>
+                            {u.approvalStatus === 'pending' && (
+                              <button
+                                type="button"
+                                className="btn danger"
+                                onClick={handleAction(async () => {
+                                  const reason = window.prompt('Reason for rejecting this account (optional):', '');
+                                  if (reason === null) return;
+                                  const data = await api(`/admin/approvals/users/${u._id}/reject`, { method: 'POST', body: JSON.stringify({ note: reason.trim() }) });
+                                  setNotice(data.message || 'User rejected.');
+                                  loadAll(token);
+                                })}
+                              >
+                                Reject
+                              </button>
+                            )}
+                          </>
+                        )}
                         <button
                           type="button"
                           className="btn secondary"
@@ -661,9 +709,9 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/contests', { method: 'POST', body: JSON.stringify({ ...contestForm, deadline: dateOnlyToUtc(contestForm.deadline) }) });
+                const data = await api('/admin/contests', { method: 'POST', body: JSON.stringify({ ...contestForm, deadline: dateOnlyToUtc(contestForm.deadline) }) });
                 setContestForm({ title: '', category: 'Science Experiments', rules: '', deadline: '' });
-                setNotice('Contest created.');
+                setNotice(data.message || 'Contest created.');
                 loadAll(token);
               })}
             >
@@ -680,9 +728,9 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/opportunities', { method: 'POST', body: JSON.stringify({ ...oppForm, deadline: dateOnlyToUtc(oppForm.deadline) }) });
+                const data = await api('/admin/opportunities', { method: 'POST', body: JSON.stringify({ ...oppForm, deadline: dateOnlyToUtc(oppForm.deadline) }) });
                 setOppForm({ title: '', organization: '', type: 'Government Exam', eligibility: '', deadline: '', applyUrl: '' });
-                setNotice('Opportunity saved.');
+                setNotice(data.message || 'Opportunity saved.');
                 loadAll(token);
               })}
             >
@@ -701,9 +749,9 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/journals', { method: 'POST', body: JSON.stringify(journalForm) });
+                const data = await api('/admin/journals', { method: 'POST', body: JSON.stringify(journalForm) });
                 setJournalForm({ name: '', publisher: '', scope: 'Open-Access', discipline: 'Multidisciplinary Science', url: '' });
-                setNotice('Journal entry added.');
+                setNotice(data.message || 'Journal entry added.');
                 loadAll(token);
               })}
             >
@@ -720,9 +768,9 @@ function App() {
               style={{ marginBottom: 20 }}
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/live-sessions', { method: 'POST', body: JSON.stringify({ ...liveForm, scheduledAt: istLocalDateTimeToUtc(liveForm.scheduledAt) }) });
+                const data = await api('/admin/live-sessions', { method: 'POST', body: JSON.stringify({ ...liveForm, scheduledAt: istLocalDateTimeToUtc(liveForm.scheduledAt) }) });
                 setLiveForm({ title: '', speaker: '', sessionType: 'Live Webinar', scheduledAt: '', streamUrl: '' });
-                setNotice('Live session scheduled.');
+                setNotice(data.message || 'Live session scheduled.');
                 loadAll(token);
               })}
             >
@@ -738,9 +786,9 @@ function App() {
               className="form-grid"
               onSubmit={handleAction(async (e) => {
                 e.preventDefault();
-                await api('/admin/notifications', { method: 'POST', body: JSON.stringify(notifForm) });
+                const data = await api('/admin/notifications', { method: 'POST', body: JSON.stringify(notifForm) });
                 setNotifForm({ title: '', message: '', audienceRole: 'all', linkUrl: '' });
-                setNotice('Notification published.');
+                setNotice(data.message || 'Notification published.');
                 loadAll(token);
               })}
             >
@@ -752,6 +800,8 @@ function App() {
             </form>
           </div>
         )}
+
+        {tab === 'approval_control' && <ApprovalControlPanel api={api} onChanged={() => loadAll(token)} />}
 
         {tab === 'approvals' && <ApprovalsPanel articles={articles} api={api} onChanged={() => loadAll(token)} />}
 
