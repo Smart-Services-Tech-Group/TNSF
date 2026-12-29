@@ -25,6 +25,12 @@ as-is from `backend/src/server.js` (copied to `src/app.js`); only the runtime pl
   `src/app.js`). Only Admin and Super Admin can change switches; editors can still approve/reject/Approve All.
   Live feed syncs and the first Super Admin are never gated. Public reads filter approved/published rows only.
   Schema block in `database/postgres/schema.sql` must be applied to Neon before deploying.
+- **Journal manuscripts**: member journal submissions (`POST /api/articles`) do not accept file uploads or pasted
+  manuscript text. They require a public Google Docs or Google Drive `.txt` link (`src/lib/manuscriptDrive.js`,
+  mirrored from `backend/src/manuscriptDrive.js`). The Worker downloads the text from Google (`fetch` is built in;
+  no binding or env var needed), caps it at 400 KB / 100,000 characters with a 10-second timeout, stores the text in
+  `articles.full_text` and the canonical link in `articles.manuscript_url`, and then runs the existing word-count,
+  archive, bad-word and Quetext checks. Schema column `articles.manuscript_url` must be applied to Neon before deploy.
 - **Rate limits**: in-memory, per-isolate approximation of the original express-rate-limit rules
   (login limiter: 20 attempts per 15 minutes; a deploy/isolate restart clears it).
 - **API domain**: deployed at `https://tnsf-api.sstgtech.workers.dev` (Workers subdomain `sstgtech`), with the

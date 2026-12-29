@@ -20,6 +20,7 @@ import { scienceSourcesFromConfig, syncScienceFeeds } from './lib/liveScience.js
 import { createOpportunityFeedService, filterOpportunityItems, parseOpportunityFeedUrls } from './lib/liveOpportunities.js';
 import { createPressFeedService, filterPressItems, parsePressFeedUrls } from './lib/livePress.js';
 import { parseYouTubeUrl } from './lib/videoUrl.js';
+import { parseDriveManuscriptUrl, fetchDriveManuscriptText } from './lib/manuscriptDrive.js';
 import { syncOpenAlexJournals } from './lib/openAlexJournals.js';
 import {
   APPROVAL_MODULES, approvalModule, defaultAutoApprove, resolveCreateReviewState,
@@ -546,11 +547,15 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
     const parsed = z.object({
       title: z.string().trim().min(4).max(300),
       abstract: z.string().trim().min(20).max(10000),
-      fullText: z.string().trim().min(1).max(100000),
+      manuscriptUrl: z.string().trim().min(10).max(2048),
     }).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Enter a title (4–300 characters), abstract (20–10,000 characters) and manuscript (up to 100,000 characters).' });
-    const data = parsed.data;
-    if (manuscriptWordCount(data.fullText) < 40) return res.status(422).json({ error: 'Enter at least 40 words in the manuscript.' });
+    if (!parsed.success) return res.status(400).json({ error: 'Enter a title (4–300 characters), abstract (20–10,000 characters) and a Google Drive manuscript link.' });
+    const drive = parseDriveManuscriptUrl(parsed.data.manuscriptUrl);
+    if (!drive.ok) return res.status(400).json({ error: drive.error });
+    const manuscript = await fetchDriveManuscriptText(drive);
+    if (!manuscript.ok) return res.status(manuscript.status || 422).json({ error: manuscript.error });
+    const data = { title: parsed.data.title, abstract: parsed.data.abstract, fullText: manuscript.text };
+    if (manuscriptWordCount(data.fullText) < 40) return res.status(422).json({ error: 'The Google Drive manuscript must contain at least 40 words.' });
     const problem = await checkSubmission(data, ['title', 'abstract', 'fullText']);
     if (problem) return res.status(422).json({ error: problem });
     const report = await scanQuetext({ owner: String(req.user._id), title: data.title, text: data.abstract + '\n\n' + data.fullText });
@@ -567,19 +572,20 @@ app.post('/api/articles', requireAuth, journalLimiter, async (req, res, next) =>
     const created = await query(`
       WITH inserted AS (
         INSERT INTO articles
-          (title, slug, category, abstract, full_text, status, member_publication,
+          (title, slug, category, abstract, full_text, manuscript_url, status, member_publication,
            published_at, created_by, submission_key)
-        VALUES ($1, $2, 'Science', $3, $4, $5, TRUE, $6, $7, $8)
+        VALUES ($1, $2, 'Science', $3, $4, $5, $6, TRUE, $7, $8, $9)
         RETURNING id, slug
       )
       INSERT INTO article_authors (article_id, name, position)
-      SELECT id, $9, 0 FROM inserted
+      SELECT id, $10, 0 FROM inserted
       RETURNING article_id, (SELECT slug FROM inserted) AS slug`,
-      [data.title, slug, data.abstract, data.fullText, status, autoApprove ? new Date() : null,
+      [data.title, slug, data.abstract, data.fullText, drive.canonicalUrl, status, autoApprove ? new Date() : null,
        req.user._id, contentKey(data.fullText), memberName(req)]);
     res.status(201).json({
       articleId: created.rows[0].article_id,
       status,
+      manuscriptUrl: drive.canonicalUrl,
       message: autoApprove
         ? 'Journal article published. Originality and language checks passed and auto-approval is on.'
         : 'Journal article submitted for admin approval. It will be published after an administrator approves it.',
@@ -591,6 +597,7 @@ app.get('/api/articles/:slug', async (req, res, next) => {
   try {
     const result = await query(`
       SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract, a.full_text AS "fullText",
+             a.manuscript_url AS "manuscriptUrl",
              a.member_publication AS "memberPublication", a.published_at AS "publishedAt",
              a.pdf_url AS "pdfUrl", a.doi, a.license, a.status,
              a.created_at AS "createdAt", a.updated_at AS "updatedAt",
@@ -1399,6 +1406,7 @@ app.get('/api/admin/articles', requireAuth, requireRole(...staffRoles), async (_
     const result = await query(`
       SELECT a.id AS "_id", a.title, a.slug, a.category, a.abstract,
              CASE WHEN a.status = 'pending_approval' THEN a.full_text ELSE NULL END AS "fullText",
+             a.manuscript_url AS "manuscriptUrl",
              a.member_publication AS "memberPublication",
              a.issue_id AS issue, a.published_at AS "publishedAt", a.pdf_url AS "pdfUrl",
              a.doi, a.license, a.status, a.review_note AS "reviewNote",

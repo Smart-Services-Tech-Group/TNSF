@@ -903,8 +903,14 @@ function App() {
               </p>
               <h3>Abstract</h3>
               <p>{articleDetail.abstract}</p>
-              {articleDetail.memberPublication && articleDetail.fullText && <>
-                <h3>Manuscript</h3><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{articleDetail.fullText}</p>
+              {articleDetail.memberPublication && (articleDetail.manuscriptUrl || articleDetail.fullText) && <>
+                <h3>Manuscript</h3>
+                {articleDetail.manuscriptUrl ? (
+                  <p><a className="btn primary" href={articleDetail.manuscriptUrl} target="_blank" rel="noopener noreferrer">
+                    Open manuscript in Google Drive <ExternalLink size={15} />
+                  </a></p>
+                ) : null}
+                {articleDetail.fullText ? <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{articleDetail.fullText}</p> : null}
               </>}
               {articleDetail.keywords?.length ? <p><strong>Keywords:</strong> {articleDetail.keywords.join(', ')}</p> : null}
               {articleDetail.doi ? <p><strong>DOI:</strong> {articleDetail.doi}</p> : null}

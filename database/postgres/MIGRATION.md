@@ -79,6 +79,14 @@ Re-apply `database/postgres/schema.sql` (safe to run repeatedly) **before** depl
 
 Password hashing: new and changed passwords are now stored as `pbkdf2_sha256$100000$<salt>$<hash>` using Web Crypto PBKDF2-HMAC-SHA256 (100,000 iterations, 16-byte random salt, 256-bit key). Cloudflare Workers Web Crypto caps PBKDF2 at 100,000 iterations, and native PBKDF2 avoids the CPU-limit failures (`Worker exceeded resource limits`) seen with pure-JS bcrypt on the Workers Free plan. Existing bcrypt (`$2a$`/`$2b$`/`$2y$`) hashes remain valid: they are verified once on the next successful sign-in and transparently replaced with a PBKDF2 hash. No user action or password reset is required. Requires `nodejs_compat` on Workers (already enabled).
 
+### Google Drive journal manuscript links
+
+Re-apply `database/postgres/schema.sql` before deploying the matching API. The articles block adds one nullable column:
+
+- `articles.manuscript_url TEXT` — canonical Google Docs / Google Drive link supplied by the member. Existing rows keep `NULL`; no data is deleted or changed.
+
+Member journal submissions (`POST /api/articles`) now require `manuscriptUrl` instead of `fullText`. The API accepts only `https://docs.google.com/document/d/...` and `https://drive.google.com/file/d/...` (or `/open?id=`, `/uc?id=`) links, downloads the text server-side (Google Docs export as txt, Drive `.txt` download), enforces a 400 KB / 100,000 character limit with a 10-second timeout, and runs the same word-count, archive, bad-word and Quetext checks on the extracted text. PDF/Word and other formats are rejected; the file must be shared as "Anyone with the link (Viewer)". The extracted text is still stored in `articles.full_text` and the canonical link in `articles.manuscript_url`. No new environment variables are required, and Workers needs no extra binding (outbound `fetch` is built in).
+
 ## Data safety
 
 The schema uses additive table and index creation where possible. Keep a PostgreSQL backup before applying schema changes. Do not delete the Docker volume or run `docker compose down -v` as part of routine setup.

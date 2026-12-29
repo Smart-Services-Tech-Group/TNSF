@@ -97,12 +97,12 @@ const forbiddenArticle = await req('POST', '/api/admin/articles', { token: user,
 check('student blocked from admin articles 403', forbiddenArticle.status === 403, forbiddenArticle.text);
 
 // --- journal submission validations + limiter ---
-const journalShort = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'short', fullText: 'text' } });
+const journalShort = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'short', manuscriptUrl: 'https://example.com/manuscript.txt' } });
 check('journal validation 400', journalShort.status === 400 && /Enter a title/.test(journalShort.json?.error || ''), journalShort.text);
-const journalWords = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'This is a sufficiently long QA abstract.', fullText: 'word '.repeat(20) } });
-check('journal <40 words 422', journalWords.status === 422 && /at least 40 words/.test(journalWords.json?.error || ''), journalWords.text);
-const journalValid = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'This is a sufficiently long QA abstract.', fullText: 'research '.repeat(50) } });
-check('journal valid without Quetext key -> 503 unavailable', journalValid.status === 503 && /Quetext check unavailable/.test(journalValid.json?.error || ''), `${journalValid.status} ${journalValid.text}`);
+const journalOtherHost = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'This is a sufficiently long QA abstract.', manuscriptUrl: 'https://example.com/manuscript.txt' } });
+check('journal non-Google link 400', journalOtherHost.status === 400 && /Only Google Drive or Google Docs links/.test(journalOtherHost.json?.error || ''), journalOtherHost.text);
+const journalSheet = await req('POST', '/api/articles', { token: user, body: { title: 'QA Journal Title', abstract: 'This is a sufficiently long QA abstract.', manuscriptUrl: 'https://docs.google.com/spreadsheets/d/AAAAAAAAAAAAAAAAAAAA/edit' } });
+check('journal spreadsheet link 400', journalSheet.status === 400 && /Spreadsheets, slides and forms/.test(journalSheet.json?.error || ''), journalSheet.text);
 
 // --- admin articles (transactions) ---
 const slug = `worker-qa-article-${ts}`;
@@ -439,7 +439,7 @@ for (let i = 0; i < 6; i++) {
 }
 check('screening 6th request in a minute 429', lastScreen.status === 429 && /Too many requests/.test(lastScreen.json?.error || ''), `${lastScreen.status} ${lastScreen.text}`);
 
-// journal limiter uses per-user key: fresh user -> 10 allowed through to Quetext 503, 11th -> 429.
+// journal limiter uses per-user key: fresh user -> 10 allowed through to the Drive/Quetext handlers, 11th -> 429.
 // Registered before the auth-limiter loop below, because local dev requests all share one loopback IP bucket.
 const rlEmail = `qa.ratelimit.${ts}@tnsf.test`;
 const rlReg = await req('POST', '/api/auth/register', { body: { name: 'QA Ratelimit', email: rlEmail, password: userPassword }, headers: { 'x-forwarded-for': '198.51.100.41' } });
@@ -447,8 +447,9 @@ const rlToken = rlReg.json?.token;
 check('rate-limit test user registered', Boolean(rlToken), rlReg.text);
 let lastJournal;
 for (let i = 0; i < 11; i++) {
-  lastJournal = await req('POST', '/api/articles', { token: rlToken, body: { title: 'QA Rate Limited Manuscript', abstract: 'This is a sufficiently long QA abstract.', fullText: 'research '.repeat(50) } });
-  if (i === 0) check('journal limiter 1st request passes limiter (503 Quetext)', lastJournal.status === 503, `${lastJournal.status} ${lastJournal.text}`);
+  // A syntactically valid Google Docs link reaches the Drive fetch (fake ID -> 422/404 or 502 offline) unless rate-limited.
+  lastJournal = await req('POST', '/api/articles', { token: rlToken, body: { title: 'QA Rate Limited Manuscript', abstract: 'This is a sufficiently long QA abstract.', manuscriptUrl: 'https://docs.google.com/document/d/AAAAAAAAAAAAAAAAAAAA/edit' } });
+  if (i === 0) check('journal limiter 1st request passes limiter (not 429)', lastJournal.status !== 429, `${lastJournal.status} ${lastJournal.text}`);
 }
 check('journal limiter 11th request 429', lastJournal.status === 429 && /Too many journal submissions/.test(lastJournal.json?.error || ''), `${lastJournal.status} ${lastJournal.text}`);
 

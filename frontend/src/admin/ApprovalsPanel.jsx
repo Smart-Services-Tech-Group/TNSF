@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle, XCircle } from 'lucide-react';
+import { CheckCircle, ExternalLink, XCircle } from 'lucide-react';
 import Pagination, { usePagination } from '../components/Pagination.jsx';
 
 export default function ApprovalsPanel({ articles, api, onChanged }) {
@@ -66,9 +66,16 @@ export default function ApprovalsPanel({ articles, api, onChanged }) {
                   <td>
                     <strong>{article.title}</strong>
                     <p style={{ margin: '6px 0' }}>{article.abstract}</p>
+                    {article.manuscriptUrl && (
+                      <p style={{ margin: '6px 0' }}>
+                        <a className="btn secondary" href={article.manuscriptUrl} target="_blank" rel="noopener noreferrer">
+                          Open manuscript in Google Drive <ExternalLink size={13} />
+                        </a>
+                      </p>
+                    )}
                     {article.fullText && (
                       <details>
-                        <summary>View manuscript</summary>
+                        <summary>View manuscript text</summary>
                         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{article.fullText}</p>
                       </details>
                     )}

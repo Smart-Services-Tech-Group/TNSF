@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS articles (
   doi TEXT,
   license TEXT,
   full_text TEXT,
+  manuscript_url TEXT,
   status VARCHAR(20) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending_approval','published','rejected','archived')),
   review_note VARCHAR(1000) NOT NULL DEFAULT '',
   reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
@@ -386,6 +387,8 @@ CREATE INDEX IF NOT EXISTS user_research_areas_order_idx ON user_research_areas(
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS review_note VARCHAR(1000) NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+-- Member journal submissions provide a public Google Docs / Drive .txt link; text is extracted server-side.
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS manuscript_url TEXT;
 ALTER TABLE articles DROP CONSTRAINT IF EXISTS articles_status_check;
 ALTER TABLE articles ADD CONSTRAINT articles_status_check
   CHECK (status IN ('draft','pending_approval','published','rejected','archived'));
